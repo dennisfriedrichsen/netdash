@@ -850,6 +850,81 @@ EOF
   rm -rf "$B"
 fi
 
+if want patches-freebsd-pkgversion; then
+  echo "patches-freebsd-pkgversion (only older packages are behind; a failed comparison is unknown)"
+  # fastfetch-core, FreeBSD 15.1-RELEASE-p8 with pkg 2.9.2, nothing pending:
+  # the checker published other=5, its five catalogue refresh lines, because
+  # it counted every line pkg version printed. -L= hides only "=", so a
+  # package newer than the repository (>), one the repository lacks (?) and a
+  # failed comparison (!) were all counted as updates too. Each case feeds the
+  # whole script a capture as the output of the pkg version it runs.
+  T=$(mktemp -d)
+  B=$(mkbin x uname sysctl freebsd-version stat)
+  cat > "$B/pkg" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls"
+case "\$*" in
+  "audit -F -q"|"update -q") exit 0 ;;
+  audit) cat "$FIX/freebsd/pkg-audit.txt"; exit 1 ;;
+  "version -U -ovRL=")
+    # pkg exits 1 with nothing on stdout when it cannot compare at all, as
+    # rubidium does with no repositories: "No active remote repositories configured".
+    if [ -n "\$NETDASH_PKG_VERSION_FAIL" ]; then
+      echo "pkg: No active remote repositories configured" >&2; exit 1
+    fi
+    [ -z "\$NETDASH_PKG_VERSION" ] || cat "$FIX/freebsd/\$NETDASH_PKG_VERSION" ;;
+  "info -e FreeBSD-runtime") [ -n "\$NETDASH_PKGBASE" ] ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$B/pkg"
+  pv() { # [VAR=value ...] -> the patch check's JSON
+    : > "$T/calls"
+    env "PATH=$B:/usr/bin:/bin" NETDASH_CONF=/dev/null NETDASH_FIXTURES="$FIX" \
+        NETDASH_MOCK_OS=FreeBSD NETDASH_MOCK_REL=15.1-RELEASE-p8 NETDASH_MOCK_MTIME=1690000000 \
+        "$@" sh "$ROOT/collectors/bsd/netdash-patchcheck.sh" --print 2>/dev/null || true
+  }
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-refresh-only.txt)
+  check "fastfetch-core's five refresh lines alone: other=0" \
+        "assert (d['security'],d['other'])==(9,0), d" "$J"
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-refresh-pending.txt)
+  check "refresh lines among five older packages: other=5, the packages only" \
+        "assert d['other']==5, d" "$J"
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-pkgbase-patch.txt)
+  check "70 older packages, no pkgbase: exactly 70" \
+        "assert d['other']==70, d" "$J"
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-operators.txt)
+  check "=, >, ? and ! are not upgrades; both < records are, long origin or not" \
+        "assert d['other']==2, d" "$J"
+  J=$(pv)
+  check "empty successful output: other=0" \
+        "assert (d['security'],d['other'])==(9,0), d" "$J"
+  J=$(pv NETDASH_PKG_VERSION_FAIL=1)
+  check "a failed comparison is unknown, not zero; the audit still reports" \
+        "assert d['other'] is None and d['security']==9, d" "$J"
+  J=$(pv NETDASH_PKG_VERSION_FAIL=1 NETDASH_PKGBASE=1)
+  check "on pkgbase a failed comparison leaves base unchecked, not clean" \
+        "assert d['other'] is None and d['security']==9 and 'not checked' in d['detail'] and 'checked by pending' not in d['detail'], d" "$J"
+  # Refresh is `pkg update -q` and nothing else; the comparison never
+  # refreshes on its own, so NETDASH_PATCH_REFRESH=no stays off the network.
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-refresh-pending.txt NETDASH_PATCH_REFRESH=yes)
+  C=$(tr '\n' '|' < "$T/calls")
+  check "refresh=yes: catalogues updated once, then compared without refreshing" \
+        "c='$C'.split('|'); assert d['other']==5 and 'update -q' in c and c.index('update -q') < c.index('version -U -ovRL=') and not [x for x in c if x.startswith('version') and '-U' not in x], c" "$J"
+  # With no fetch to date it, the reading takes vuln.xml's mtime, so the JSON
+  # needs a real /var/db/pkg/vuln.xml; the calls are checked either way.
+  J=$(pv NETDASH_PKG_VERSION=pkg-version-refresh-pending.txt NETDASH_PATCH_REFRESH=no)
+  C=$(tr '\n' '|' < "$T/calls")
+  check "refresh=no: no catalogue update and no refresh inside the comparison" \
+        "c='$C'.split('|'); assert 'update -q' not in c and 'audit -F -q' not in c and 'version -U -ovRL=' in c and not [x for x in c if x.startswith('version') and '-U' not in x], c" '{}'
+  if [ -e /var/db/pkg/vuln.xml ]; then
+    check "refresh=no: the same count" "assert d['other']==5, d" "$J"
+  else
+    echo "  skip refresh=no count (no /var/db/pkg/vuln.xml on this machine)"
+  fi
+  rm -rf "$B" "$T"
+fi
+
 if want patches-freebsd-jails; then
   echo "patches-freebsd-jails (a jail missed at boot is checked once it is up)"
   # Cerium, 2026-11-22: root cron's @reboot check took its one jls snapshot at

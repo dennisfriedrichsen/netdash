@@ -33,6 +33,9 @@ numbers are untouched.
 | `dragonfly/pkg-audit.txt` | DragonFly 6.4 | FreeBSD's `pkg audit` wording exactly: 17 problems in 6 packages |
 | `dragonfly/pkg-version-refresh.txt`, `freebsd/pkg-version-refresh.txt` | DragonFly 6.4; FreeBSD 15.1 pkgbase (rubidium) | `pkg version -vRL=` with nothing pending: only the catalogue refresh lines, two per repository and one more |
 | `freebsd/pkg-version-pending.txt` | FreeBSD 16 snapshot, pkgbase (freebsd16pkgbase) | `pkg version -U -vRL=` with 11 base packages behind: one line per package, nothing else |
+| `freebsd/pkg-version-refresh-only.txt` | FreeBSD 15.1-RELEASE-p8, pkg 2.9.2 (fastfetch-core) | `pkg version -vRL=` with nothing pending: two repositories' refresh lines and the closing one, five lines that read as `other=5` |
+| `freebsd/pkg-version-refresh-pending.txt` | composed | the fastfetch-core refresh lines above, then the five ports lines of `pkg-version-pkgbase-patch.txt`: the order pkg prints them in when it refreshes first |
+| `freebsd/pkg-version-operators.txt` | composed, rubidium and pkg's `src/version.c` | one record per operator: the `?` (`orphaned:`) and `=` lines as rubidium printed them for `pkg version -U -ovR`, against a repository that lacked the packages for `?`; the `>` and `!` lines from pkg's format strings, never seen live; and a long origin running into its `<` |
 | `freebsd/pkg-version-pkgbase-patch.txt` | FreeBSD 15.1-RELEASE-p6 pkgbase (rubidium), 2026-11-18 | `pkg version -U -ovRL=` with p7 out: 65 `base/` origins to 15.1p7 and 5 ports behind |
 | `omnios/kstat-p.txt` | OmniOS r151054by (omnios, bhyve guest) | `kstat -p` lines: `cpu::sys:cpu_nsec_*` (cpu 0 whole, cpu 1 cut short by the capture), `unix:0:system_pages`, `boot_time` |
 | `omnios/df-n.txt` | OmniOS r151054by | `df -n`: `<mount> : <type>`, padded; everything but ZFS is tmpfs, lofs or a kernel pseudo-fs |

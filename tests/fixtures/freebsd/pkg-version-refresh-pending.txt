@@ -1,0 +1,10 @@
+Updating FreeBSD-ports repository catalogue...
+FreeBSD-ports repository is up to date.
+Updating FreeBSD-ports-kmods repository catalogue...
+FreeBSD-ports-kmods repository is up to date.
+All repositories are up to date.
+devel/gh                          <   needs updating (remote has 2.83.2_13)
+devel/git                         <   needs updating (remote has 2.56.1)
+ports-mgmt/pkg                    <   needs updating (remote has 2.9.2)
+databases/py-sqlite3              <   needs updating (remote has 3.12.16_10)
+lang/python312                    <   needs updating (remote has 3.12.16)

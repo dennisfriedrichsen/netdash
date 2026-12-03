@@ -1,0 +1,7 @@
+archivers/zstd                    ?   orphaned: archivers/zstd
+base/FreeBSD-acct                 =   up-to-date with remote
+devel/git                         <   needs updating (remote has 2.56.1)
+lang/python312                    >   succeeds remote (remote has 3.12.15)
+misc/broken-version               !   Comparison failed
+base/FreeBSD-local-unbound-dbg-lib32<   needs updating (remote has 15.1p7)
+sysutils/tmux                     ?   orphaned: sysutils/tmux

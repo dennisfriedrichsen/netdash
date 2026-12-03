@@ -314,8 +314,27 @@ FreeBSD|DragonFly)
   # base/FreeBSD-runtime and the pkgbase branch below can pick base out from
   # ports by origin, not by guessing at a FreeBSD- name prefix:
   #   base/FreeBSD-runtime   <   needs updating (remote has 15.1p7)
-  PKGVER=$(run pkg version -U -ovRL=)
-  OTH=$(printf '%s\n' "$PKGVER" | grep -c . || true)
+  #
+  # fastfetch-core (15.1-RELEASE-p8, pkg 2.9.2) published other=5 with nothing
+  # pending, its five refresh lines: counting every line pkg prints left that
+  # one flag between the checker and a false count. So only comparison
+  # records count -- an origin, then
+  # pkg's operator -- and of those only "<", the installed package older than
+  # the repository. -L= hides "=" alone; ">" is newer than the repository, "?"
+  # (orphaned) is a package the repository does not carry, "!" a comparison
+  # that failed, and none of them is an upgrade there is to install.
+  #
+  # Failure is not zero. pkg version exits 1, printing nothing, when it can
+  # compare nothing at all -- rubidium with no repositories configured -- and
+  # its exit status does not depend on anything being behind (pkg's
+  # src/version.c), so a failure leaves other at null, unknown, as NetBSD's
+  # does, rather than an all-clear.
+  if PKGVER=$(pkg version -U -ovRL= 2>/dev/null); then
+    OTH=$(printf '%s\n' "$PKGVER" \
+          | awk '/^[^[:space:]<=>?!]+[[:space:]]*<([[:space:]]|$)/ { n++ } END { print n + 0 }')
+  else
+    PKGVER=""
+  fi
 
   if [ "$FETCHED" -eq 1 ]; then
     CHECKED=$NOW
@@ -361,7 +380,11 @@ FreeBSD|DragonFly)
              | awk '{ p = $0; sub(/.*p/, "", p); if ($0 !~ /p/) p = 0
                       if (best == "" || p + 0 > bp) { best = $0; bp = p + 0 } }
                     END { printf "%s", best }')
-    if [ "$NBASE" -gt 0 ] && [ -n "$BASETO" ]; then
+    # The comparison is the only base check here, so when it failed base was
+    # not checked at all, and saying it was would be an all-clear.
+    if [ "$OTH" = null ]; then
+      DET="pkgbase host: base system not checked (pkg version failed)"
+    elif [ "$NBASE" -gt 0 ] && [ -n "$BASETO" ]; then
       SEC=$((SEC + 1))
       OTH=$((OTH - NBASE))
       # What it touches, by component: FreeBSD-openssl, -openssl-dev and
