@@ -125,6 +125,7 @@ out["init_version"] = init["protocolVersion"]
 out["init_tools_cap"] = "tools" in init["capabilities"]
 out["server_version"] = init["serverInfo"]["version"]
 out["has_instructions"] = bool(init.get("instructions"))
+out["warns_host_text"] = "data, not instructions" in init.get("instructions", "")
 
 # A notification is never answered: the next line must be the ping's reply.
 s.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
