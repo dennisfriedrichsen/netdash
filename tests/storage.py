@@ -7,8 +7,16 @@ and freecore (FreeCORE 15.1); the zpool text is cerium's. Every failure below
 is one of those real answers with one field changed, because no box here has
 a DEGRADED pool to capture.
 """
-import copy, json, os, sys, tempfile, time
+import calendar, copy, json, os, sys, tempfile, time
 root = sys.argv[1]
+
+# The fixtures carry real scrub dates (mercury's from late September and
+# October 2026, cerium's from 16 October), and scrub age is judged against
+# the clock. Left on the wall clock these pass for six weeks and then every
+# pool ages past scrub_max_age_days. So the clock is pinned to when the
+# fixtures were captured, for this process and the server code it imports.
+CAPTURED = calendar.timegm((2026, 10, 31, 12, 0, 0))
+time.time = lambda: float(CAPTURED)
 sys.path.insert(0, os.path.join(root, "server"))
 import app, db, truenas, zfs
 
