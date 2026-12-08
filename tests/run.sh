@@ -1899,6 +1899,76 @@ PY
         "assert d['uncached_prod']=='opensuse', d" "$J"
 fi
 
+if want event-cause; then
+  echo "event-cause (a status event explains the dimension that moved)"
+  snippet() { python3 - "$@" <<'PY'
+import sys,json,time,os,tempfile; sys.path.insert(0,f"{sys.argv[1]}/server")
+import app, db
+app.CFG={"thresholds":{"cpu":{"warn":80,"crit":95,"sustain_seconds":0},
+                       "mem":{"warn":85,"crit":95},
+                       "disk":{"warn":85,"crit":95}},
+         "stale_after_seconds":180, "patch_stale_hours":48,
+         "eol":{"enabled":False}, "history":{"watch_seconds":15},
+         # argon is a laptop: the policy that produced "not expected up" on
+         # a disk event (issue #45).
+         "hosts":{"argon":{"expect_up":False}}}
+now=time.time()
+def row(host, age=5, cpu=10, mem=50, disk=50):
+    return {"host":host,"ts":now-age,"os":"x","cpu_pct":cpu,
+            "mem_used_bytes":mem,"mem_total_bytes":100,"uptime_seconds":1,
+            "patch_security":None,"patch_other":None,"patch_checked_at":None,
+            "patch_source":None,"patch_detail":None,"patch_reboot":None,
+            "patch_packages":None,"collector_version":None,
+            "disks":[{"mount":"/","used_bytes":disk,"total_bytes":100}]}
+def view(*a, **k): return app.summarize(row(*a, **k), now)
+def cause(prev, cur): return app.status_cause(cur, app._dims(prev))
+
+# The real watcher, one iteration: argon's memory goes warning -> critical.
+app.CONN = db.connect(os.path.join(tempfile.mkdtemp(), "t.db"))
+db.record_event(app.CONN, "argon", "status", "ok", "warning", None)
+samples = [row("argon", mem=97)]
+app.fleet_samples = lambda now=None: samples
+class Stop(BaseException): pass
+def stop(_): raise Stop()
+app.time.sleep = stop
+try: app.event_watcher()
+except Stop: pass
+ev = db.recent_events(app.CONN, host="argon", limit=1)[0]
+
+print(json.dumps({
+  "watcher":  [ev["from_state"], ev["to_state"], ev["detail"]],
+  "disk":     cause(view("argon", disk=88), view("argon", disk=96)),
+  "cpu":      cause(view("h"), view("h", cpu=97)),
+  "mem":      cause(view("h"), view("h", mem=90)),
+  "recover":  cause(view("h", disk=96), view("h", disk=40)),
+  "restart":  app.status_cause(view("h", disk=96)),
+  "ok_fresh": app.status_cause(view("h")),
+  "stale":    app.status_cause(view("argon", age=4000)),
+  "down":     (app.REACH.update({"h": {"state":"down","via":"icmp","detail":"no icmp reply"}}),
+               app.status_cause(view("h", age=4000)))[1],
+}))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  # The real event_watcher used to record the reachability detail -- for a
+  # laptop, "not expected up" -- as the reason memory went critical.
+  check "the watcher records the dimension, value and threshold that moved" \
+        "f,t,x=d['watcher']; assert (f,t)==('warning','critical') and x=='memory 97% (critical at 95%)', d['watcher']" "$J"
+  check "a disk transition names the mount and the line it crossed" \
+        "assert d['disk']=='disk / 96% (critical at 95%)', d['disk']" "$J"
+  check "cpu and memory transitions say which" \
+        "assert d['cpu']=='cpu 97% (critical at 95%)' and d['mem']=='memory 90% (warning at 85%)', d" "$J"
+  check "recovery names what came back and where it is now" \
+        "assert d['recover']=='disk / 40% (under warning 85%)', d['recover']" "$J"
+  check "with nothing to diff against, the cause is what holds the level" \
+        "assert d['restart']=='disk / 96% (critical at 95%)' and 'under warning' in d['ok_fresh'], d" "$J"
+  check "a genuine down transition still carries the probe's detail" \
+        "assert d['down']=='unreachable -- no icmp reply', d['down']" "$J"
+  # Expected-up policy is the explanation only where it is the cause.
+  check "reachability policy explains staleness, not resources" \
+        "assert 'not expected' in d['stale'] and all('expected' not in d[k] for k in ('disk','cpu','mem','recover')), d" "$J"
+fi
+
 if want reboot-kernel; then
   echo "reboot-kernel (Debian 13 has no flag mechanism; compare kernels instead)"
   snippet() { python3 - "$@" <<'PY'

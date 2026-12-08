@@ -1774,6 +1774,73 @@ def storage_events(host, storage, last, now=None):
         last[k] = sev
 
 
+def _dims(view):
+    """Each resource dimension the overall status is rolled up from, as
+    name -> (status, measured, threshold-block). Disk is per mount, so a
+    transition names the mount that crossed rather than "disk"."""
+    th = view.get("thresholds") or {}
+    out = {"cpu": (view["cpu"]["status"], view["cpu"]["pct"], th.get("cpu")),
+           "memory": (view["mem"]["status"], view["mem"]["pct"], th.get("mem"))}
+    for d in view["disk"]["mounts"]:
+        out["disk " + d["mount"]] = (d["status"], d["pct"], th.get("disk"))
+    st = view.get("storage")
+    if st:
+        out["storage"] = (st.get("status") or "unknown", None, None)
+    return out
+
+
+def _dim_text(name, status, pct, t):
+    if pct is None:
+        return "%s %s" % (name, status)
+    if status in ("warning", "critical") and t:
+        line = t["crit"] if status == "critical" else t["warn"]
+        return "%s %.0f%% (%s at %g%%)" % (name, pct, status, line)
+    if t:
+        return "%s %.0f%% (under warning %g%%)" % (name, pct, t["warn"])
+    return "%s %.0f%%" % (name, pct)
+
+
+def status_cause(view, prev_dims=None):
+    """Why a host's overall status is what it is, for the event log.
+
+    The overall status is a rollup with two very different inputs: whether
+    the host is there at all (down/stale/stopped), and how its resources are
+    doing. An event has to explain the one that moved. Reachability detail
+    used to be recorded for every transition, so a disk crossing critical
+    read "not expected up" -- the host's travel policy, true and irrelevant
+    (issue #45).
+    """
+    status = view["status"]
+    r = view.get("reachability") or {}
+    if status == "down":
+        return "%s -- %s" % (view.get("down_reason") or "down",
+                             r.get("detail") or "no answer")
+    if status == "stopped":
+        return "stopped, per its parent"
+    if status == "stale":
+        why = "no sample for %ds" % view["age_seconds"]
+        if not view.get("expect_up"):
+            return why + "; not expected to be reporting"
+        return why + (" -- reachability: %s" % r["detail"] if r.get("detail") else "")
+
+    dims = _dims(view)
+    if prev_dims:
+        # What moved: every dimension whose own level changed. Recovery names
+        # what came back, with where it is now.
+        moved = [k for k, v in dims.items()
+                 if k in prev_dims and prev_dims[k][0] != v[0]]
+        if moved:
+            return "; ".join(_dim_text(k, *dims[k]) for k in moved)
+    # Nothing to diff against (a restart, or back from stale/down): name what
+    # holds the host at this level, or everything at once when it is clear.
+    at = [k for k, v in dims.items() if v[0] == status]
+    if status in ("warning", "critical") and at:
+        return "; ".join(_dim_text(k, *dims[k]) for k in at)
+    if status == "ok":
+        return "reporting; all resources under warning"
+    return None
+
+
 def event_watcher():
     """Record status transitions, so an outage leaves a trace after it ends.
 
@@ -1796,6 +1863,7 @@ def event_watcher():
         last_storage = db.last_storage_states(CONN)
     except Exception:
         last_storage = {}
+    last_dims = {}
     while True:
         try:
             for sample in fleet_samples():
@@ -1804,17 +1872,23 @@ def event_watcher():
                 storage_events(host, view.get("storage"), last_storage)
                 now_state = view["status"]
                 prev = last.get(host)
+                # Only a reporting host's readings are worth diffing; the
+                # numbers on a stale or down card are history.
+                dims = (_dims(view) if now_state not in ("down", "stale", "stopped")
+                        else None)
                 if prev is None:
                     last[host] = now_state
+                    last_dims[host] = dims
                     continue
                 if now_state != prev:
-                    r = view.get("reachability") or {}
-                    detail = view.get("down_reason") or r.get("detail")
-                    db.record_event(CONN, host, "status", prev, now_state, detail)
+                    db.record_event(CONN, host, "status", prev, now_state,
+                                    status_cause(view, last_dims.get(host)))
                     last[host] = now_state
+                last_dims[host] = dims
             live = {s["host"] for s in fleet_samples()}
             for gone in set(last) - live:
                 del last[gone]
+                last_dims.pop(gone, None)
         except Exception as e:
             sys.stderr.write("event watcher error: %s\n" % e)
         time.sleep(interval)
