@@ -784,7 +784,12 @@ into **unknown** on its own rather than pretending to be current.
 Patch status is deliberately **not** part of a host's overall status. Resource
 pressure is live and self-clearing; pending patches sit amber for a week and
 train you to ignore amber. The "needs attention" count in the header stays a
-statement about CPU, memory and disk.
+statement about CPU, memory and disk. Patch work gets its own words beside it
+instead — "43 hosts · 2 need attention · 9 with security updates · 1 awaiting
+reboot" — counting unacknowledged security lists and pending reboots, the same
+things the badges show in colour. The header says "all clear" only when there
+is neither; with resources fine and security work outstanding it says
+"resources ok".
 
 ### Acknowledging a security state
 

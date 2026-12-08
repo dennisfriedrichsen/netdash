@@ -966,6 +966,39 @@ check('the_header_counts_failing_services', function () {
     throw new Error('answering services should leave the header clear: ' + ctx.metaEl.textContent);
   }
 });
+/* Issue #46: the captured AlmaLinux host alone, resources ok and four
+   unacknowledged security updates, read "1 hosts · all clear" beside its
+   red "4 security" badge. Resources and patches stay separate axes; the
+   headline just stops claiming more than its count covers. */
+check('the_header_is_not_all_clear_beside_unacknowledged_security', function () {
+  var sec = { status: 'security', security: 4, other: 2, reboot_required: false,
+              checked_at: 1788436000, age_seconds: 200, source: 'dnf', detail: null,
+              packages: 'a, b, c, d', entries: [], acked_count: 0, unnamed_count: 0,
+              acknowledged: false, acked_at: null };
+  overview([host({ host: 'alma', os: 'AlmaLinux 10.3 (Mauve Lion) (x86_64)', patches: sec })], '');
+  var m = ctx.metaEl.textContent;
+  if (m.indexOf('all clear') >= 0) throw new Error('all clear beside 4 security: ' + m);
+  if (m.indexOf('1 host · resources ok · 1 with security updates') !== 0) {
+    throw new Error('header read: ' + m);
+  }
+  /* An acknowledged list is reviewed and not news, as on the badge... */
+  overview([host({ host: 'alma', patches: merge(sec, { acknowledged: true }) })], '');
+  m = ctx.metaEl.textContent;
+  if (m.indexOf('all clear') < 0 || m.indexOf('security') >= 0) throw new Error('acked read: ' + m);
+  /* ...unless a reboot is pending over it, which the badge shows first. */
+  overview([host({ host: 'alma', patches: merge(sec, { acknowledged: true,
+                                                       reboot_required: true }) })], '');
+  m = ctx.metaEl.textContent;
+  if (m.indexOf('1 awaiting reboot') < 0 || m.indexOf('all clear') >= 0) {
+    throw new Error('reboot read: ' + m);
+  }
+  /* Resource alarms keep their own count, and the patch count rides beside. */
+  overview([host({ host: 'a', status: 'critical', patches: sec }), host({ host: 'b' })], '');
+  m = ctx.metaEl.textContent;
+  if (m.indexOf('2 hosts · 1 need attention · 1 with security updates') !== 0) {
+    throw new Error('mixed read: ' + m);
+  }
+});
 check('the_compact_row_flags_the_worst_service_and_names_them', function () {
   var row = ctx.compactRow(host({ services: [SVCV({}), FAILING], services_severity: 'critical' }));
   var t = textOf(row);

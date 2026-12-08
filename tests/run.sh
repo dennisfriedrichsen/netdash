@@ -3694,6 +3694,8 @@ if want render; then
           "assert d['a_failing_service_is_on_its_card_and_the_host_stays_ok'] is None, d['a_failing_service_is_on_its_card_and_the_host_stays_ok']" "$J"
     check "the header counts failing services, and is not all clear beside one" \
           "assert d['the_header_counts_failing_services'] is None, d['the_header_counts_failing_services']" "$J"
+    check "the header is not all clear beside unacknowledged security work" \
+          "assert d['the_header_is_not_all_clear_beside_unacknowledged_security'] is None, d['the_header_is_not_all_clear_beside_unacknowledged_security']" "$J"
     check "the compact row flags the worst service and names each on hover" \
           "assert d['the_compact_row_flags_the_worst_service_and_names_them'] is None, d['the_compact_row_flags_the_worst_service_and_names_them']" "$J"
     check "a disabled check stays off the card but is listed on the detail page" \

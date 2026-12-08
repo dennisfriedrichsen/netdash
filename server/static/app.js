@@ -1082,6 +1082,20 @@ function renderOverview(data, tab) {
     return h.eol && h.eol.status === 'eol' && !h.eol.acknowledged;
   }).length;
   var behind = data.hosts.filter(function (h) { return h.collector_outdated; }).length;
+  /* Patch work, counted on its own axis and never folded into "need
+     attention", which stays about resources (see patch_summary). But a
+     headline reading "all clear" beside nine red security badges claimed
+     more than its count supported (issue #46), so the patch axis gets its
+     own words. The same policies as the badges: an acknowledged security
+     list is not news, and a pending reboot is, even over an acknowledged
+     list (patchShown). Ordinary updates stay out, as on the badge. */
+  var secHosts = data.hosts.filter(function (h) {
+    return h.source !== 'services' && patchShown(h.patches) === 'security' &&
+           !h.patches.acknowledged;
+  }).length;
+  var rebootHosts = data.hosts.filter(function (h) {
+    return h.source !== 'services' && patchShown(h.patches) === 'reboot';
+  }).length;
   /* Services are counted, not hosts: two dead applications on one box are two
      things to fix. Failing (red) and cannot-check (amber) are separate words
      because one is the service and the other is our own setup. */
@@ -1102,9 +1116,19 @@ function renderOverview(data, tab) {
   /* A UPS on battery leads: it is the news that every host behind it is now
      on a clock. */
   news = upsNews(upsList).concat(news);
-  if (downCount && news.length === 1) news.push('nothing else wrong');
-  metaEl.textContent = data.hosts.length + ' hosts · ' +
-    (news.length ? news.join(' · ') : 'all clear') +
+  var patchNews = [];
+  if (secHosts) patchNews.push(secHosts + ' with security updates');
+  if (rebootHosts) patchNews.push(rebootHosts + ' awaiting reboot');
+  /* "All clear" and "nothing else wrong" only when they are true of
+     everything shown; otherwise the resource verdict says what it covers. */
+  if (downCount && news.length === 1) {
+    news.push(patchNews.length ? 'resources otherwise ok' : 'nothing else wrong');
+  }
+  var n = data.hosts.length;
+  metaEl.textContent = n + (n === 1 ? ' host · ' : ' hosts · ') +
+    (news.length ? news.join(' · ')
+                 : patchNews.length ? 'resources ok' : 'all clear') +
+    (patchNews.length ? ' · ' + patchNews.join(' · ') : '') +
     (eolCount ? ' · ' + eolCount + ' past EOL' : '') +
     (behind ? ' · ' + behind + ' on an old collector' : '') + ' · ' +
     new Date(data.now * 1000).toLocaleTimeString();
