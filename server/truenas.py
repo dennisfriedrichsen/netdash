@@ -90,9 +90,13 @@ def _request(cfg, path, method="GET", body=None, timeout=15, auth="bearer"):
 
 
 def _graphs(cfg, names):
+    # page 0 is the current hour. page 1 is the hour before it: its newest row
+    # was ~3,600s old the moment it arrived, and was stamped with collection
+    # time all the same, so last hour's CPU and memory read as current
+    # (issue #43).
     return _request(cfg, "/reporting/get_data", "POST", {
         "graphs": [{"name": n} for n in names],
-        "reporting_query": {"unit": "HOUR", "page": 1},
+        "reporting_query": {"unit": "HOUR", "page": 0},
     }) or []
 
 
@@ -103,10 +107,37 @@ def _norm(label):
 
 
 def _last_row(graph):
-    """Newest row carrying real data. The trailing RRD bucket is all zeros."""
-    for row in reversed(graph.get("data") or []):
-        if any(v not in (None, 0, 0.0) for v in row):
-            return dict(zip([_norm(x) for x in graph.get("legend") or []], row))
+    """Newest row carrying real data. The trailing RRD bucket is all zeros.
+
+    The row's own time rides along as "_ts", from a "time" column where the
+    API has one and otherwise from the graph's start and step -- so a reading
+    is dated by when it was measured, not by when it was fetched. None when
+    the graph gives neither.
+    """
+    legend = [_norm(x) for x in graph.get("legend") or []]
+    data = graph.get("data") or []
+    tcol = legend.index("time") if "time" in legend else None
+    for i in range(len(data) - 1, -1, -1):
+        row = data[i]
+        if any(v not in (None, 0, 0.0) for j, v in enumerate(row) if j != tcol):
+            out = dict(zip(legend, row))
+            out.pop("time", None)
+            out["_ts"] = _row_time(graph, i, row, tcol, len(data))
+            return out
+    return None
+
+
+def _row_time(graph, i, row, tcol, n):
+    try:
+        if tcol is not None and row[tcol] is not None:
+            return int(row[tcol])
+        step = graph.get("step")
+        if graph.get("start") is not None and step:
+            return int(graph["start"] + i * step)
+        if graph.get("end") is not None and step:
+            return int(graph["end"] - (n - 1 - i) * step)
+    except (TypeError, ValueError, IndexError):
+        pass
     return None
 
 
@@ -114,7 +145,7 @@ def _cpu_pct(graph):
     vals = _last_row(graph)
     if not vals or vals.get("idle") is None:
         return None
-    legend = [_norm(x) for x in graph.get("legend") or []]
+    legend = [x for x in (_norm(x) for x in graph.get("legend") or []) if x != "time"]
     series = [vals.get(k) for k in legend]
     idle_at = legend.index("idle")
 
@@ -475,6 +506,90 @@ def _product(cfg):
     return "TrueNAS CORE" if name in ("", "TrueNAS") else name
 
 
+# Per box, per metric: what the last poll could say about CPU and memory, and
+# why not when it could not. Kept here because the sample table has no column
+# for it and it changes every poll; summarize() reads it back by host name.
+_TELEMETRY = {}
+
+# A CPU or memory row older than this is not shown as current. The current
+# hour's graph ends within a step or two of now; ten minutes is far past that
+# and well short of the previous hour's ~3,600s.
+METRIC_MAX_AGE = 600
+
+
+def telemetry(host):
+    """The last poll's per-metric diagnostics for a box, or None."""
+    t = _TELEMETRY.get(host)
+    return {k: dict(v) for k, v in t.items()} if t else None
+
+
+def _scrub(msg, cfg):
+    """An error as safe to show: the API key never appears in it, even if a
+    proxy or a future endpoint echoes the request back."""
+    key = cfg.get("api_key")
+    msg = str(msg)[:200]
+    return msg.replace(key, "***") if key else msg
+
+
+def _metrics(cfg, physmem, now):
+    """CPU and memory, each with a diagnostic, and never a number older than
+    METRIC_MAX_AGE. Partial is a real outcome: mercury's reporting backend
+    returns empty CPU and memory rows while its pools answer fine, and that
+    must read as "no usable samples", not as a fresh report that happens to
+    have no CPU in it (issue #48).
+
+    Each diagnostic: state is ok, no_samples (the graph answered and nothing
+    in the current window is usable), stale (the newest usable row is too old
+    to show), error (the request failed) or unsupported (no such graph in the
+    answer); observed_at is when the shown reading was measured.
+    """
+    max_age = int(cfg.get("metric_max_age_seconds") or METRIC_MAX_AGE)
+    diag = {}
+    try:
+        gs = {g.get("name"): g for g in _graphs(cfg, ["cpu", "memory", "arcsize"])}
+    except TrueNASError as e:
+        why = "reporting request failed: " + _scrub(e, cfg)
+        return None, None, {m: {"state": "error", "reason": why, "observed_at": None}
+                            for m in ("cpu", "mem")}
+
+    def judge(name, graph, rows):
+        """(state, reason, observed_at) for a metric read from these rows."""
+        if not graph:
+            return "unsupported", "no %s graph in the reporting answer" % name, None
+        if not rows[0]:
+            return ("no_samples", "the current reporting window has no usable %s rows "
+                    "(all zero or empty)" % name, None)
+        ts = [r.get("_ts") for r in rows if r]
+        if any(t is None for t in ts):
+            return "ok", "reading time not reported by the API", None
+        age = now - min(ts)
+        if age > max_age:
+            return ("stale", "newest usable %s row is %ds old (limit %ds)"
+                    % (name, age, max_age), min(ts))
+        return "ok", None, min(ts)
+
+    cpu = mem = None
+    g = gs.get("cpu")
+    st, why, at = judge("cpu", g, [_last_row(g) if g else None])
+    if st == "ok":
+        cpu = _cpu_pct(g)
+        if cpu is None:
+            st, why = "no_samples", "the newest cpu row has no idle figure"
+    diag["cpu"] = {"state": st, "reason": why, "observed_at": at if st != "no_samples" else None}
+
+    g, arc = gs.get("memory"), gs.get("arcsize")
+    rows = [_last_row(g) if g else None]
+    if arc and _last_row(arc):
+        rows.append(_last_row(arc))     # ARC is subtracted, so it must be as fresh
+    st, why, at = judge("memory", g, rows)
+    if st == "ok":
+        mem = _mem_used(g, arc, physmem)
+        if mem is None:
+            st, why = "no_samples", "the newest memory row has no active/wired/laundry figures"
+    diag["mem"] = {"state": st, "reason": why, "observed_at": at if st != "no_samples" else None}
+    return cpu, mem, diag
+
+
 def collect(cfg):
     """Return a payload in the same shape the host collectors POST."""
     if not cfg.get("api_key"):
@@ -484,15 +599,17 @@ def collect(cfg):
     info = _request(cfg, "/system/info") or {}
     physmem = info.get("physmem")
 
-    cpu = mem = None
-    try:
-        gs = {g.get("name"): g for g in _graphs(cfg, ["cpu", "memory", "arcsize"])}
-        if gs.get("cpu"):
-            cpu = _cpu_pct(gs["cpu"])
-        if gs.get("memory"):
-            mem = _mem_used(gs["memory"], gs.get("arcsize"), physmem)
-    except TrueNASError:
-        pass   # metrics are best-effort; pools and uptime still report
+    # Metrics are best-effort; pools and uptime still report without them. But
+    # a gap says so, metric by metric, instead of disappearing.
+    now = int(time.time())
+    cpu, mem, diag = _metrics(cfg, physmem, now)
+    name = cfg.get("display_name") or cfg["host"]
+    prev = _TELEMETRY.get(name) or {}
+    for m, d in diag.items():
+        d["checked_at"] = now
+        d["last_success"] = (now if d["state"] == "ok"
+                             else (prev.get(m) or {}).get("last_success"))
+    _TELEMETRY[name] = diag
 
     # "TrueNAS-13.0-U6.8" -> "13.0 U6.8". The product prefix is stripped
     # whatever it says, since the name comes from _product instead.
@@ -511,6 +628,7 @@ def collect(cfg):
         "smart": _smart(cfg),
         "patches": _patches(cfg),
         "jails": _jails(cfg, info),
+        "telemetry": telemetry(name),
     }
 
 

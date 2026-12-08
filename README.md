@@ -861,6 +861,16 @@ it gets the NAS icon but not CORE's end-of-life date. endoflife.date does not
 track it either, so give it its own `eol.overrides` entry if you want one.
 `truenas` is the only block that takes a list.
 
+**CPU and memory come from the reporting API's current hour** and are dated by
+the row they were read from, not by when the poll ran. A row older than
+`metric_max_age_seconds` (default 600) is not shown, and a box whose pools
+answer but whose reporting does not is shown as *partial* rather than as a
+fresh report with an empty bar: under each meter, and in `telemetry` on the
+host in the API, each metric says `ok`, `no_samples` (the graph answered with
+nothing usable), `stale`, `error` (the request failed; the API key is never in
+the message) or `unsupported`, with its reason, when it was measured, and the
+last good poll.
+
 Pool health, scrubs and SMART come from the same API key; see
 [ZFS pool health](#zfs-pool-health). SMART is read every `smart_poll_seconds`
 (default 3600), on its own clock like the update check.

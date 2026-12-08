@@ -1211,6 +1211,12 @@ def summarize(sample, now=None):
         "storage": storage,
         # The devices a console has adopted. None for everything that is not one.
         "fleet": fleet_summary(sample, th),
+        # Per-metric diagnostics for a box polled over an API, where a fresh
+        # report can still be missing CPU or memory: which, why, and when each
+        # reading was measured. None for a pushing collector, whose sample is
+        # measured as one.
+        "telemetry": (truenas.telemetry(host)
+                      if sample.get("source") == "truenas" else None),
         # The effective values, so an override can be confirmed from the API
         # rather than inferred from a card being a colour you did not expect.
         "thresholds": th,

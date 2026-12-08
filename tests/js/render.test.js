@@ -999,6 +999,28 @@ check('the_header_is_not_all_clear_beside_unacknowledged_security', function () 
     throw new Error('mixed read: ' + m);
   }
 });
+/* Issue #48: a TrueNAS box with fresh pools and no usable CPU or memory
+   rows. Its empty meters must say why, on the card and the detail page. */
+check('a_truenas_box_with_partial_telemetry_says_which_and_why', function () {
+  var now = Math.floor(Date.now() / 1000);
+  var tel = { cpu: { state: 'no_samples', reason: 'the current reporting window has no usable cpu rows',
+                     observed_at: null, last_success: null, checked_at: now },
+              mem: { state: 'stale', reason: 'newest usable memory row is 3598s old (limit 600s)',
+                     observed_at: now - 3598, last_success: now - 7200, checked_at: now } };
+  var h = host({ host: 'mercury', source: 'truenas', os: 'TrueNAS CORE 13.0 U6.8', telemetry: tel,
+                 cpu: { pct: null, status: 'unknown' },
+                 mem: { pct: null, used_bytes: null, total_bytes: 8e9, status: 'unknown' } });
+  overview([h], 'vms');
+  var t = textOf(ctx.root);
+  if (t.indexOf('no usable samples') < 0) throw new Error('cpu gap unexplained: ' + t);
+  if (t.indexOf('samples stale, newest 60m ago') < 0) throw new Error('mem gap unexplained: ' + t);
+  ctx.renderDetail('mercury', detail(h));
+  t = textOf(ctx.root);
+  if (t.indexOf('Partial telemetry: no usable samples') < 0) throw new Error('detail read: ' + t.slice(0, 400));
+  if (t.indexOf('3598s old') < 0 || t.indexOf('Last good poll 2h ago') < 0) {
+    throw new Error('detail lost the reason or last success: ' + t.slice(0, 400));
+  }
+});
 check('the_compact_row_flags_the_worst_service_and_names_them', function () {
   var row = ctx.compactRow(host({ services: [SVCV({}), FAILING], services_severity: 'critical' }));
   var t = textOf(row);

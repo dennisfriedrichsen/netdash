@@ -345,6 +345,12 @@ def host_brief(h):
         "cpu": _drop_none({"pct": _pct(cpu.get("pct")), "status": cpu.get("status"),
                            "brief": cpu.get("brief")}),
         "mem": _drop_none({"pct": _pct(mem.get("pct")), "status": mem.get("status")}),
+        # A box polled over an API can report fresh pools with no CPU or
+        # memory; which metric is missing and why, so a null is explained.
+        "telemetry_gaps": {m: _drop_none({"state": t.get("state"), "reason": t.get("reason"),
+                                          "last_success": iso(t.get("last_success"))})
+                           for m, t in (h.get("telemetry") or {}).items()
+                           if t.get("state") != "ok"} or None,
         "disk": _drop_none({
             "worst_pct": disk.get("worst_pct"), "status": disk.get("status"),
             "mounts_not_ok": [_drop_none({"mount": m.get("mount"), "pct": m.get("pct"),

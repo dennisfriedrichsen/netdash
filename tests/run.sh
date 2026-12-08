@@ -3696,6 +3696,8 @@ if want render; then
           "assert d['the_header_counts_failing_services'] is None, d['the_header_counts_failing_services']" "$J"
     check "the header is not all clear beside unacknowledged security work" \
           "assert d['the_header_is_not_all_clear_beside_unacknowledged_security'] is None, d['the_header_is_not_all_clear_beside_unacknowledged_security']" "$J"
+    check "a TrueNAS box with partial telemetry says which metric and why" \
+          "assert d['a_truenas_box_with_partial_telemetry_says_which_and_why'] is None, d['a_truenas_box_with_partial_telemetry_says_which_and_why']" "$J"
     check "the compact row flags the worst service and names each on hover" \
           "assert d['the_compact_row_flags_the_worst_service_and_names_them'] is None, d['the_compact_row_flags_the_worst_service_and_names_them']" "$J"
     check "a disabled check stays off the card but is listed on the detail page" \
@@ -3947,6 +3949,92 @@ PYEOF
         "assert d['cfgs']['truenas']==['a','c'], d['cfgs']" "$J"
   check "a list is refused where caches are shared, and a single block still works" \
         "assert d['cfgs']['hubitat']==['h1'] and d['cfgs']['unifi']==['g'], d['cfgs']" "$J"
+fi
+
+if want truenas-telemetry; then
+  echo "truenas-telemetry (CPU and memory are dated by measurement, and gaps say why)"
+  snippet() { python3 - "$@" <<'PYEOF'
+import json, sys, os, time
+root = sys.argv[1]
+sys.path.insert(0, os.path.join(root, "server"))
+import truenas
+now = int(time.time())
+# CORE's get_data shape: legend, rows, and start/step dating them. The last
+# bucket is all zeros, as RRD leaves it.
+def graph(name, legend, rows, end):
+    step = 10
+    return {"name": name, "legend": legend, "step": step,
+            "start": end - step * (len(rows) - 1), "end": end, "data": rows}
+CPU = ["interrupt", "system", "user", "nice", "idle"]
+MEM = ["memory-active_value", "memory-wired_value", "memory-laundry_value"]
+def answer(end, cpu_rows=None, mem_rows=None):
+    return [graph("cpu", CPU, cpu_rows or [[0.1, 3.0, 9.0, 0, 87.9], [0, 0, 0, 0, 0]], end),
+            graph("memory", MEM, mem_rows or [[2e9, 3e9, 1e8], [0, 0, 0]], end),
+            graph("arcsize", ["arcsize-arc_value"], [[1e9], [0]], end)]
+SCEN = {
+  # page 0 answers with the current hour; page 1 with the one before.
+  "fresh":  lambda body: answer(now if body["reporting_query"]["page"] == 0 else now - 3598),
+  # mercury: both windows are nothing but zero/None rows.
+  "empty":  lambda body: answer(now, [[0, 0, 0, 0, None], [0, 0, 0, 0, 0]],
+                                     [[None, None, None], [0, 0, 0]]),
+  # A box whose current window still ends an hour ago.
+  "old":    lambda body: answer(now - 3598),
+  "fail":   None,
+}
+seen = {}
+def fake(cfg, path, method="GET", body=None, timeout=15, auth="bearer"):
+    box = cfg["host"]
+    if path == "/system/info":
+        return {"physmem": 8 << 30, "uptime_seconds": 1000, "version": "TrueNAS-13.0-U6.8"}
+    if path == "/system/product_name":
+        return "TrueNAS"
+    if path == "/pool/dataset":
+        return [{"name": "tank", "used": {"parsed": 1}, "available": {"parsed": 3}}]
+    if path == "/update/check_available":
+        return {"status": "UNAVAILABLE"}
+    if path == "/reporting/get_data":
+        seen[box] = body["reporting_query"]
+        if SCEN[box] is None:
+            raise truenas.TrueNASError("POST /reporting/get_data -> HTTP 500: bad key sekrit-key")
+        return SCEN[box](body)
+    raise truenas.TrueNASError("%s %s -> HTTP 404" % (method, path))
+truenas._request = fake
+out = {h: truenas.collect({"host": h, "api_key": "sekrit-key"}) for h in SCEN}
+# A good poll, then a failing one: last_success survives.
+SCEN["fresh"] = None
+again = truenas.collect({"host": "fresh", "api_key": "sekrit-key"})
+
+sys.path.insert(0, os.path.join(root, "server"))
+import app
+app.CFG = {"thresholds": {"cpu": {"warn": 80, "crit": 95, "sustain_seconds": 0},
+                          "mem": {"warn": 85, "crit": 95}, "disk": {"warn": 85, "crit": 95}},
+           "stale_after_seconds": 180, "patch_stale_hours": 48, "eol": {"enabled": False},
+           "hosts": {}}
+row = dict(out["empty"], source="truenas", disks=out["empty"]["disks"], patch_checked_at=None)
+view = app.summarize(row, now)
+print(json.dumps({"out": out, "seen": seen, "again": again["telemetry"],
+                  "view_tel": view["telemetry"], "view_cpu": view["cpu"]}))
+PYEOF
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "the current reporting window is requested, not the previous hour" \
+        "assert d['seen']['fresh']=={'unit':'HOUR','page':0}, d['seen']" "$J"
+  check "a current reading is shown and dated by its own row, not by collection" \
+        "o=d['out']['fresh']; t=o['telemetry']['cpu']; assert o['cpu_pct']==12.1 and t['state']=='ok' and o['ts']-t['observed_at']<=20, o" "$J"
+  check "memory is shown and dated too" \
+        "o=d['out']['fresh']; assert o['mem_used_bytes']==int(4.1e9) and o['telemetry']['mem']['state']=='ok', o" "$J"
+  # Issue #43: an hour-old row stamped as current.
+  check "an hour-old row is not shown as current: rejected and marked stale" \
+        "o=d['out']['old']; t=o['telemetry']['cpu']; assert o['cpu_pct'] is None and o['mem_used_bytes'] is None and t['state']=='stale' and t['observed_at'] and 'old' in t['reason'], o" "$J"
+  # Issue #48: mercury, fresh pools, nothing usable for CPU or memory.
+  check "empty reporting rows read no_samples, never zero, while pools still report" \
+        "o=d['out']['empty']; assert o['cpu_pct'] is None and o['telemetry']['cpu']['state']=='no_samples' and o['telemetry']['mem']['state']=='no_samples' and o['disks'], o" "$J"
+  check "a failed reporting request is an error, with the API key scrubbed" \
+        "t=d['out']['fail']['telemetry']['cpu']; assert t['state']=='error' and 'sekrit' not in t['reason'] and '***' in t['reason'], t" "$J"
+  check "after a good poll, a failing one keeps when the last good one was" \
+        "t=d['again']['cpu']; assert t['state']=='error' and t['last_success'], t" "$J"
+  check "the host view carries the diagnostics, and the reading stays unknown" \
+        "assert d['view_tel']['cpu']['state']=='no_samples' and d['view_cpu']['status']=='unknown', d" "$J"
 fi
 
 if want guests; then

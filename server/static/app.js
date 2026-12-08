@@ -199,7 +199,10 @@ function auditText(p) {
     case 'failed':      return 'security audit did not run this time — not a clean result';
     case 'partial':     return 'package audit failed; the count is base-system patches only';
     case 'ok':          return null;
-    default:            return 'whether security was audited is not reported (older patch check)';
+    default:
+      /* A server older than the audit field: a count is an audit's answer. */
+      if (p.security !== null && p.security !== undefined) return null;
+      return 'whether security was audited is not reported (older patch check)';
   }
 }
 
@@ -658,6 +661,48 @@ function el(tag, cls, txt) {
   if (cls) e.className = cls;
   if (txt !== undefined) e.textContent = txt;
   return e;
+}
+
+/* Why a metric polled over an API has no current reading, in a few words for
+   under its meter. A fresh report with an empty CPU bar used to say nothing
+   about whether the box had no samples, stale ones, or failed to answer.
+   Null when the reading is fine, or the host pushes its own samples. */
+var TELEMETRY_SHORT = {
+  no_samples:  'no usable samples',
+  stale:       'samples stale',
+  error:       'reporting request failed',
+  unsupported: 'not reported by this box'
+};
+function telemetryNote(h, metric) {
+  var t = h.telemetry && h.telemetry[metric];
+  if (!t || t.state === 'ok') return '';
+  var s = TELEMETRY_SHORT[t.state] || t.state;
+  if (t.state === 'stale' && t.observed_at) {
+    s += ', newest ' + fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - t.observed_at));
+  }
+  if (t.last_success) {
+    s += ' · last good poll ' + fmtAge(Math.max(0, Math.floor(Date.now() / 1000) - t.last_success));
+  }
+  return s;
+}
+
+/* The detail page's version: the server's reason in full, and when the
+   reading was measured -- which, for a box polled over an API, is not when
+   the report arrived. */
+function telemetryLines(panel, c, metric) {
+  var t = c.telemetry && c.telemetry[metric];
+  if (!t) return;
+  var now = Math.floor(Date.now() / 1000);
+  if (t.state !== 'ok') {
+    panel.appendChild(el('div', 'sub', 'Partial telemetry: ' +
+      (TELEMETRY_SHORT[t.state] || t.state) + (t.reason ? ' — ' + t.reason : '') + '.'));
+    panel.appendChild(el('div', 'sub', t.last_success
+      ? 'Last good poll ' + fmtAge(Math.max(0, now - t.last_success)) + '.'
+      : 'No good poll since the server started.'));
+  } else if (t.observed_at) {
+    panel.appendChild(el('div', 'sub', 'Measured ' + fmtAge(Math.max(0, now - t.observed_at)) +
+                                       ' (TrueNAS reporting).'));
+  }
 }
 
 /* A labelled meter: name on the left, value on the right, bar below. */
@@ -1202,9 +1247,10 @@ function renderOverview(data, tab) {
     osEl.title = os + ' · ' + virtLabel(h);
     a.appendChild(osEl);
 
-    a.appendChild(meter('CPU', h.cpu.pct, h.cpu.status));
+    a.appendChild(meter('CPU', h.cpu.pct, h.cpu.status, telemetryNote(h, 'cpu')));
     a.appendChild(meter('Memory', h.mem.pct, h.mem.status,
-      h.mem.total_bytes ? fmtBytes(h.mem.used_bytes) + ' of ' + fmtBytes(h.mem.total_bytes) : ''));
+      telemetryNote(h, 'mem') ||
+      (h.mem.total_bytes ? fmtBytes(h.mem.used_bytes) + ' of ' + fmtBytes(h.mem.total_bytes) : '')));
 
     var worst = null;
     h.disk.mounts.forEach(function (d) {
@@ -1735,6 +1781,7 @@ function renderDetail(host, data, range) {
   var b1 = el('div', 'big');
   b1.appendChild(document.createTextNode(fmtPct(c.cpu.pct)));
   p1.appendChild(b1);
+  telemetryLines(p1, c, 'cpu');
   var th = c.thresholds || data.thresholds || {};
   p1.appendChild(sparkline(data.history.map(function (h) {
     return { ts: h.ts, v: h.cpu_pct };
@@ -1751,6 +1798,7 @@ function renderDetail(host, data, range) {
     ? '  ' + fmtBytes(c.mem.used_bytes) + ' / ' + fmtBytes(c.mem.total_bytes) : '');
   b2.appendChild(u2);
   p2.appendChild(b2);
+  telemetryLines(p2, c, 'mem');
   p2.appendChild(sparkline(data.history.map(function (h) {
     return { ts: h.ts, v: h.mem_pct };
   }), st(c.mem.status).css, th.mem));
