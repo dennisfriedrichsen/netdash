@@ -880,9 +880,18 @@ simply omit it and read as *unknown*.
   "source":     "apt",
   "detail":     "",
   "packages":   "openssl-provider-legacy, libssl3t64, openssl",
-  "audit":      "ok"
+  "audit":      "ok",
+  "checker":    "0.5.1",
+  "checker_sha256": "643e7a67…"
 }
 ```
+
+`checker_sha256` is the patch check's hash of its own file, compared by the
+server with the builds it ships; the version alone cannot tell two builds of
+one release apart. Beside `patches`, each collector sends `patch_schedule`
+(true, false, or null when it cannot tell) — whether anything runs the check.
+The server reports both as `patches.checker` (`build`: current / other /
+unreported; `scheduled`).
 
 `security` is **null**, not 0, on any platform that cannot classify — Alpine,
 Arch without `arch-audit`, openSUSE Tumbleweed, TrueNAS. Zero would claim the

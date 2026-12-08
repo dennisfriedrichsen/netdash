@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS samples (
     -- Whether the security audit ran: ok / failed / partial / unsupported.
     -- NULL from a patch check older than the field, which says nothing.
     patch_audit        TEXT,
+    -- The patch check's own sha256 and whether anything schedules it, for
+    -- telling a host on an old or unscheduled check from one that is merely
+    -- behind. NULL from a collector that predates them.
+    patch_checker_sha256 TEXT,
+    patch_schedule     INTEGER,
     -- Vestigial. The security package names used to ride here on every sample,
     -- capped at six by the collector because of what that cost; they live in
     -- patch_pending now and this is written NULL. Kept only so a rollback onto
@@ -414,6 +419,8 @@ _ADDED_COLUMNS = {
         ("patch_reboot", "INTEGER"),
         ("patch_packages", "TEXT"),
         ("patch_audit", "TEXT"),
+        ("patch_checker_sha256", "TEXT"),
+        ("patch_schedule", "INTEGER"),
         ("collector_version", "TEXT"),
         ("mem_pct", "REAL"),
         ("virt", "TEXT"),
@@ -715,8 +722,8 @@ def insert_sample(conn, payload, source="push", peer=None):
                   uptime_seconds,
                   patch_security, patch_other, patch_checked_at, patch_source, patch_detail,
                   patch_reboot, patch_packages, collector_version, virt, peer_addr,
-                  patch_audit)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  patch_audit, patch_checker_sha256, patch_schedule)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 payload["host"],
                 ts,
@@ -743,6 +750,10 @@ def insert_sample(conn, payload, source="push", peer=None):
                 payload.get("virt"),
                 peer,
                 p.get("audit") if isinstance(p.get("audit"), str) else None,
+                (p.get("checker_sha256") or None)
+                if isinstance(p.get("checker_sha256"), str) else None,
+                None if not isinstance(payload.get("patch_schedule"), bool)
+                else int(payload["patch_schedule"]),
             ),
         )
         sid = cur.lastrowid

@@ -142,6 +142,29 @@ git pull
 sudo ./collectors/install.sh
 ```
 
+Re-running the installer also reconciles the schedule: it replaces every
+netdash line in root's crontab (or the systemd timers), adds the patch check
+if it was missing, removes a stale note from an older enrolment saying the
+patch check was unsupported on this OS, keeps every unrelated entry, and reads
+the crontab back to confirm. It installs netdash only; it never installs OS or
+package updates.
+
+**Verifying a rollout.** The version string is not enough: every build of a
+release carries the same one. Each patch check reports its own sha256, the
+server compares it with the builds it ships (`server/collector-manifest.json`),
+and each collector reports whether anything schedules the patch check. Check a
+host with:
+
+```sh
+curl -s localhost:8080/api/host/<name> | python3 -c \
+  'import json,sys; p=json.load(sys.stdin)["current"]["patches"]; print(p["checker"], p["freshness"], p["audit"])'
+```
+
+`build: current` and `scheduled: true` are what an up-to-date host shows.
+`other` is a different build behind the same version label, `unreported` a
+check too old to say; re-run the installer on either. The card's patch tooltip
+says the same, and a stale check with no schedule reads *check not scheduled*.
+
 To remove the collector while retaining its configuration:
 
 ```sh

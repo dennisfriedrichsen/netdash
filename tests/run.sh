@@ -1740,6 +1740,10 @@ cases={
   "stale_zero": s(patch_security=0,patch_other=0,patch_checked_at=now-72*H),
   "never":      s(),
   "unsupported":s(patch_security=None,patch_other=0,patch_checked_at=now-60,patch_audit="unsupported"),
+  # Issue #52: eight days stale because nothing runs the check.
+  "unsched":    s(patch_security=2,patch_other=0,patch_checked_at=now-687054,patch_schedule=0),
+  # Issue #53: a checker with no hash, i.e. older than build reporting.
+  "legacy":     s(patch_security=0,patch_other=3,patch_checked_at=now-60,patch_audit="ok"),
 }
 js=r"""
 var r=require(process.argv[1]+'/tests/js/render.js'), c=r.ctx, cs=JSON.parse(process.argv[2]), o={};
@@ -1778,6 +1782,10 @@ PY
         "assert d['stale_zero']['text']=='check stale', d['stale_zero']" "$J"
   check "a failed audit leaves the pending list alone; a clean one clears it" \
         "x=d['ingest']; assert x['kept_failed']==['curl-8.1'] and x['after_ok']==[], x" "$J"
+  check "stale for want of a schedule says so, and how to fix it" \
+        "x=d['unsched']; assert x['text']=='check not scheduled · last 2 security' and 'nothing schedules it' in x['title'], x" "$J"
+  check "a checker that predates build reporting is flagged for reinstall" \
+        "x=d['legacy']; assert 'predates build reporting' in x['title'], x" "$J"
   check "never checked and declared-unsupported each read as themselves" \
         "assert d['never']['text']=='not checked' and d['unsupported']['text']=='up to date' and 'on this platform' in d['unsupported']['title'], d" "$J"
   fi
@@ -1852,6 +1860,96 @@ PY
   # same as running an old one, and must not drag the fleet baseline down.
   check "hosts reporting no version do not affect the newest seen" \
         "assert d['ignores_unversioned']=='0.3.1', d" "$J"
+fi
+
+if want deploy-provenance; then
+  echo "deploy-provenance (a host's checker is known by content, and by whether it runs)"
+  snippet() { python3 - "$@" <<'PY'
+import re,sys,json,os,time,hashlib,subprocess,tempfile
+root=sys.argv[1]; sys.path.insert(0,f"{root}/server")
+import manifest, app, db
+shipped=json.load(open(f"{root}/server/collector-manifest.json"))
+bsd=f"{root}/collectors/bsd/netdash-patchcheck.sh"
+sha=hashlib.sha256(open(bsd,"rb").read()).hexdigest()
+# The checker hashes itself; run it for real (no refresh, nothing written).
+out=subprocess.run(["sh",bsd,"--print"],capture_output=True,text=True,
+                   env={"PATH":"/usr/bin:/bin","NETDASH_CONF":"/dev/null",
+                        "NETDASH_PATCH_REFRESH":"no"}).stdout
+m=re.search(r'"checker_sha256":"([0-9a-f]*)"', out)
+# Inside a jail there is no file to hash: the host's hash is handed in.
+inj=subprocess.run(["sh","-c",open(bsd).read(),"netdash-patchcheck","--print"],
+                   capture_output=True,text=True,
+                   env={"PATH":"/usr/bin:/bin","NETDASH_CONF":"/dev/null",
+                        "NETDASH_PATCH_REFRESH":"no","NETDASH_JAILS":"no",
+                        "NETDASH_CHECKER_SHA":sha}).stdout
+mj=re.search(r'"checker_sha256":"([0-9a-f]*)"', inj)
+
+app.CFG={"patch_stale_hours":48}
+now=time.time()
+def s(**kw):
+    row={"host":"x","ts":now,"uptime_seconds":30*86400,"patch_security":0,"patch_other":0,
+         "patch_checked_at":now-60,"patch_source":"pkg-audit","patch_detail":None,
+         "patch_reboot":None,"patch_audit":"ok"}
+    row.update(kw); return app.patch_summary(row,now)
+# The installer's crontab filter, run on a root crontab like the DragonFly
+# host's: a legacy note that the check is unsupported, and unrelated entries.
+inst=open(f"{root}/collectors/install.sh").read()
+pipe=re.search(r'crontab -l 2>/dev/null (\| grep.*?) > "\$TMP"', inst, re.S).group(1).replace("\\\n","")
+legacy=("0 4 * * * /usr/local/bin/backup.sh\n"
+        "* * * * * /usr/local/bin/netdash-collector >/dev/null 2>&1\n"
+        "# Patchcheck unsupported on DragonFly; not scheduled.\n"
+        "# Patchcheck unsupported on MidnightBSD/mport; not scheduled.\n"
+        "# keep: weekly scrub\n")
+kept=subprocess.run(["sh","-c","cat "+pipe],input=legacy,capture_output=True,text=True).stdout
+# The collector's own schedule probe, against a mock crontab.
+col=open(f"{root}/collectors/bsd/netdash-collector.sh").read()
+fn=re.search(r"(patch_schedule\(\) \{.*?\n\})", col, re.S).group(1)
+def sched(tab, uid="0"):
+    d=tempfile.mkdtemp()
+    open(f"{d}/crontab","w").write("#!/bin/sh\nprintf '%s' \"$TAB\"\n")
+    open(f"{d}/id","w").write("#!/bin/sh\necho $UID_MOCK\n")
+    os.chmod(f"{d}/crontab",0o755); os.chmod(f"{d}/id",0o755)
+    return subprocess.run(["sh","-c",fn+"\npatch_schedule"],capture_output=True,text=True,
+        env={"PATH":d+":/usr/bin:/bin","TAB":tab,"UID_MOCK":uid}).stdout.strip()
+print(json.dumps({
+  "manifest_matches": shipped==manifest.build(),
+  "self_sha": m.group(1) if m else None, "file_sha": sha,
+  "jail_sha": mj.group(1) if mj else None,
+  "current": s(patch_checker_sha256=sha)["checker"]["build"],
+  "other":   s(patch_checker_sha256="0"*64)["checker"]["build"],
+  "legacy":  s()["checker"]["build"],
+  "unsched_stale_text": s(patch_checked_at=now-8*86400,patch_schedule=0)["checker"],
+  "legacy_parser_gone": "pkg version -vRL= | grep -c ." not in open(bsd).read(),
+  "kept": kept,
+  "sched_yes": sched("17 3 * * * /usr/local/bin/netdash-patchcheck >/dev/null 2>&1\n"),
+  "sched_note": sched("# Patchcheck unsupported on DragonFly; not scheduled.\n"),
+  "sched_user": sched("", uid="1001"),
+}))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "server/collector-manifest.json matches the scripts (python3 server/manifest.py --write)" \
+        "assert d['manifest_matches'], 'stale manifest'" "$J"
+  # Issue #53: two hosts on "0.5.1" ran different checkers. The hash is what
+  # tells them apart.
+  check "the patch check reports its own content hash" \
+        "assert d['self_sha']==d['file_sha'], d" "$J"
+  check "and a copy run from the host inside a jail reports the host's" \
+        "assert d['jail_sha']==d['file_sha'], d" "$J"
+  check "the server knows its own build, a different one, and one that says nothing" \
+        "assert (d['current'],d['other'],d['legacy'])==('current','other','unreported'), d" "$J"
+  check "the legacy progress-line counter is not in the shipped checker" \
+        "assert d['legacy_parser_gone'], d" "$J"
+  # Issue #52: a legacy "unsupported; not scheduled" note kept DragonFly and
+  # MidnightBSD unscheduled. Re-running the installer drops it, and only it.
+  check "the installer drops the legacy not-scheduled notes and keeps unrelated entries" \
+        "k=d['kept']; assert 'not scheduled' not in k and 'backup.sh' in k and 'weekly scrub' in k and 'netdash-collector' not in k, k" "$J"
+  check "the collector tells scheduled from not scheduled, and a comment is not a schedule" \
+        "assert (d['sched_yes'],d['sched_note'])==('true','false'), d" "$J"
+  check "and says null where it cannot read root's crontab" \
+        "assert d['sched_user']=='null', d" "$J"
+  check "an unscheduled check is reported as such" \
+        "assert d['unsched_stale_text']['scheduled'] is False, d" "$J"
 fi
 
 if want eol; then

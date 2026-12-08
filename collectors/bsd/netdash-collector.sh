@@ -493,6 +493,30 @@ if [ "$OSNAME" = FreeBSD ] && [ "$JAILED" != 1 ] && [ "${NETDASH_JAILS:-yes}" !=
   EXTRA="$EXTRA,\"jails\":[$JAILS]"
 fi
 
+# ---- Is the patch check scheduled? ----
+# true, false, or null when this cannot tell. An installed checker that
+# nothing runs ages its result for ever while looking deployed: two enrolled
+# BSD hosts kept a root crontab saying their patch check was unsupported long
+# after it was, and their patch state sat eight days old (issue #52). Saying
+# so lets the server tell "not scheduled" from "failing" or "stale".
+patch_schedule() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] &&
+     systemctl is-enabled netdash-patchcheck.timer >/dev/null 2>&1; then
+    echo true; return
+  fi
+  if { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } \
+       | grep -q '^[[:space:]]*[^#[:space:]].*netdash-patchcheck'; then
+    echo true; return
+  fi
+  # Only root's own crontab is where the installer schedules it, and only
+  # root can read it.
+  if [ "$(id -u 2>/dev/null)" = 0 ]; then echo false; else echo null; fi
+}
+# A jail can be checked from its host (see "Jails, from the host"), so its own
+# crontab lacking the check proves nothing there.
+if [ "$JAILED" = 1 ] || [ -n "${NETDASH_PATCHES_JSON:-}" ]; then PSCHED=null; else PSCHED=$(patch_schedule); fi
+EXTRA="$EXTRA,\"patch_schedule\":$PSCHED"
+
 JSON=$(printf '{"host":"%s","os":"%s (%s)","cpu_pct":%s,"mem_used_bytes":%s,"mem_total_bytes":%s,"uptime_seconds":%s,"disks":[%s],"patches":%s,"virt":%s,"collector_version":"%s"%s}' \
   "$HOST" "$OS" "$ARCH" "$CPU" "$MEM_USED" "$MEM_TOTAL" "$UPTIME" "$DISKS" "$PATCHES" "$VIRT" "$NETDASH_VERSION" "$EXTRA")
 

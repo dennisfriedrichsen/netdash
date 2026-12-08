@@ -191,6 +191,11 @@ def patches_brief(p):
             "checked": iso(p["last_known"].get("checked_at")),
             "packages": p["last_known"].get("packages") or None,
         }) if p.get("last_known") else None,
+        # Whether the check itself is current and scheduled.
+        "checker": _drop_none({
+            "build": (p.get("checker") or {}).get("build"),
+            "scheduled": (p.get("checker") or {}).get("scheduled"),
+        }) or None,
         "acknowledged": p.get("acknowledged") or None,
         "detail": p.get("detail") or None,
     })

@@ -8,7 +8,7 @@ id -u netdash >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/
 install -d -m 755 /opt/netdash
 rm -rf /opt/netdash/server
 install -d -m 755 /opt/netdash/server /opt/netdash/server/static
-install -m 644 "$SRC"/*.py /opt/netdash/server/
+install -m 644 "$SRC"/*.py "$SRC"/collector-manifest.json /opt/netdash/server/
 install -m 644 "$SRC"/static/* /opt/netdash/server/static/
 install -d -m 755 /etc/netdash
 install -d -o netdash -g netdash -m 750 /var/lib/netdash

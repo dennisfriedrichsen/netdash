@@ -44,7 +44,7 @@ id -u netdash >/dev/null 2>&1 ||
 install -d -m 755 /usr/local/netdash
 rm -rf "$APP_DIR"
 install -d -m 755 "$APP_DIR" "$APP_DIR/static"
-install -m 644 "$SRC"/*.py "$APP_DIR"/
+install -m 644 "$SRC"/*.py "$SRC"/collector-manifest.json "$APP_DIR"/
 install -m 644 "$SRC"/static/* "$APP_DIR/static"/
 install -d -m 755 "$CONF_DIR"
 install -d -o netdash -g netdash -m 750 "$DATA_DIR"

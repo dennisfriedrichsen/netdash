@@ -18,6 +18,27 @@ NETDASH_VERSION="0.5.1"
 
 MODE="${1:-}"
 
+# What this script is by content, not by label: every build of a release
+# carries the same NETDASH_VERSION, and two hosts on "0.5.1" were found
+# running different patch checks, one still with the old pkg version counter
+# (issue #53). The server compares this against the builds it ships. A copy
+# run where there is no file to hash -- inside a jail, from the host -- is
+# handed the host's hash instead. Empty when no hashing tool answers.
+self_sha256() {
+  [ -r "$1" ] || return 0
+  # Every tool prints the digest as its first field (sha256 -q alone); the
+  # first that answers with one wins.
+  for t in "sha256sum" "sha256 -q" "shasum -a 256" "digest -a sha256" "openssl dgst -sha256 -r"; do
+    command -v "${t%% *}" >/dev/null 2>&1 || continue
+    h=$($t "$1" 2>/dev/null | awk 'length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { print $1; exit }')
+    [ -n "$h" ] && { printf '%s\n' "$h"; return 0; }
+  done
+  return 0
+}
+CHECKER_SHA="${NETDASH_CHECKER_SHA:-}"
+case "$CHECKER_SHA" in *[!0-9a-f]*) CHECKER_SHA="" ;; esac
+[ -n "$CHECKER_SHA" ] || CHECKER_SHA=$(self_sha256 "$0" || true)
+
 PATH="$PATH:/usr/sbin:/usr/bin:/sbin:/opt/ooce/bin:/usr/local/bin"
 export PATH
 export LC_ALL=C
@@ -84,8 +105,8 @@ if command -v beadm >/dev/null 2>&1; then
 fi
 
 DET="IPS has no security classification: pending updates are counted, none as security"
-JSON=$(printf '{"security":null,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"ips-update","detail":"%s","packages":"","audit":"unsupported"}' \
-  "$OTH" "$REBOOT" "$NOW" "$DET")
+JSON=$(printf '{"security":null,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"ips-update","detail":"%s","packages":"","audit":"unsupported","checker":"%s","checker_sha256":"%s"}' \
+  "$OTH" "$REBOOT" "$NOW" "$DET" "$NETDASH_VERSION" "$CHECKER_SHA")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 

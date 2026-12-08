@@ -119,7 +119,13 @@ schedule_cron() {
   # note on the systemd timer below.
   RCRON_LINE="@reboot $PBIN >/dev/null 2>&1"
   TMP=$(mktemp 2>/dev/null || echo /tmp/netdash.cron.$$)
-  crontab -l 2>/dev/null | grep -v 'netdash-collector' | grep -v 'netdash-patchcheck' > "$TMP" || true
+  # Every netdash line is replaced, unrelated entries kept. That includes a
+  # note left by an older enrolment saying the patch check was unsupported
+  # here ("Patchcheck unsupported on DragonFly; not scheduled."): DragonFly
+  # and MidnightBSD hosts kept that line, and no schedule, long after the
+  # check supported them, so their patch state aged for ever (issue #52).
+  crontab -l 2>/dev/null | grep -v 'netdash-collector' | grep -v 'netdash-patchcheck' \
+    | grep -v '^[[:space:]]*#.*[Pp]atch[- ]*check.*not scheduled' > "$TMP" || true
   echo "$CRON_LINE" >> "$TMP"
   echo "$PCRON_LINE" >> "$TMP"
   cp "$TMP" "$TMP.noreboot"
@@ -137,6 +143,18 @@ schedule_cron() {
   fi
   rm -f "$TMP" "$TMP.noreboot"
   echo "scheduled: root crontab, collector every 60s, patch check daily at 03:$PMIN $BOOTED"
+  verify_schedule
+}
+
+# Read back what was written rather than trusting it: an installed checker
+# that nothing runs is the state this exists to catch. The collector reports
+# the same thing to the server as patch_schedule, every minute.
+verify_schedule() {
+  if crontab -l 2>/dev/null | grep -q "^[^#]*$PBIN"; then
+    echo "verified: the patch check is in root's crontab"
+  else
+    echo "WARNING: the patch check is installed but not scheduled -- its result will go stale" >&2
+  fi
 }
 
 if [ "$OS" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

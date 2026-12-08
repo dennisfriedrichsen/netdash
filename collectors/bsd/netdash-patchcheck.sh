@@ -26,6 +26,27 @@ NETDASH_VERSION="0.5.1"
 
 MODE="${1:-}"
 
+# What this script is by content, not by label: every build of a release
+# carries the same NETDASH_VERSION, and two hosts on "0.5.1" were found
+# running different patch checks, one still with the old pkg version counter
+# (issue #53). The server compares this against the builds it ships. A copy
+# run where there is no file to hash -- inside a jail, from the host -- is
+# handed the host's hash instead. Empty when no hashing tool answers.
+self_sha256() {
+  [ -r "$1" ] || return 0
+  # Every tool prints the digest as its first field (sha256 -q alone); the
+  # first that answers with one wins.
+  for t in "sha256sum" "sha256 -q" "shasum -a 256" "digest -a sha256" "openssl dgst -sha256 -r"; do
+    command -v "${t%% *}" >/dev/null 2>&1 || continue
+    h=$($t "$1" 2>/dev/null | awk 'length($1) == 64 && $1 ~ /^[0-9a-f]+$/ { print $1; exit }')
+    [ -n "$h" ] && { printf '%s\n' "$h"; return 0; }
+  done
+  return 0
+}
+CHECKER_SHA="${NETDASH_CHECKER_SHA:-}"
+case "$CHECKER_SHA" in *[!0-9a-f]*) CHECKER_SHA="" ;; esac
+[ -n "$CHECKER_SHA" ] || CHECKER_SHA=$(self_sha256 "$0" || true)
+
 PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/pkg/sbin:/usr/pkg/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 export LC_ALL=C
@@ -168,7 +189,7 @@ check_jail() { # jid name -> checks that running jail, publishing only a sound r
   TO=""
   command -v timeout >/dev/null 2>&1 && TO="timeout -k 10 $JTIMEOUT"
   OUT=$(env -u ASSUME_ALWAYS_YES NETDASH_CONF=/dev/null NETDASH_JAILS=no \
-        NETDASH_PATCH_REFRESH="$REFRESH" \
+        NETDASH_PATCH_REFRESH="$REFRESH" NETDASH_CHECKER_SHA="$CHECKER_SHA" \
         $TO jexec "$1" /bin/sh -c "$SELF" netdash-patchcheck --print </dev/null 2>/dev/null || true)
   if ! same_gen "$G0" "$(jail_gen "$1" "$2")"; then
     echo "netdash-patchcheck: jail $2 stopped or restarted during its check; keeping the previous result" >&2
@@ -709,8 +730,8 @@ case "$AUDST" in
   failed|partial) DET="packages not audited: $AUDWHY${DET:+; $DET}" ;;
 esac
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s"}' \
-  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}")
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s"}' \
+  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}" "$NETDASH_VERSION" "$CHECKER_SHA")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 

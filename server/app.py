@@ -29,6 +29,7 @@ import hubitat  # noqa: E402
 import nut  # noqa: E402
 import reach  # noqa: E402
 import services  # noqa: E402
+import manifest  # noqa: E402
 import truenas  # noqa: E402
 import unifi  # noqa: E402
 import zfs  # noqa: E402
@@ -823,6 +824,17 @@ def patch_summary(sample, now):
         # audit_failed / unaudited / uncounted on a current reading.
         "unknown_reason": unknown_reason,
         "last_known": last_known,
+        # Is the check itself current and running? A host whose patch state
+        # is stale for want of a schedule, or whose checker is an old build
+        # behind an unchanged version label, needs the check fixed, not the
+        # packages (issues #52, #53).
+        "checker": {
+            "sha256": sample.get("patch_checker_sha256"),
+            "build": (manifest.checker_build(sample.get("patch_checker_sha256"))
+                      if checked else None),
+            "scheduled": (None if sample.get("patch_schedule") is None
+                          else bool(sample["patch_schedule"])),
+        },
         "source": sample.get("patch_source"),
         "detail": sample.get("patch_detail"),
         # The names the check reported, for the card's one-line summary. Built

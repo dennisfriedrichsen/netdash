@@ -184,6 +184,10 @@ function patchText(p) {
      history: "stale · last 2 security", never "2 security". */
   var last = lk && lk.security ? ' · last ' + lk.security + ' security' : '';
   if (r === 'predates_boot') return 'checked before reboot' + last;
+  /* Stale because nothing runs the check is its own, fixable, cause. */
+  if (r === 'stale' && p.checker && p.checker.scheduled === false) {
+    return 'check not scheduled' + last;
+  }
   if (r === 'stale') return 'check stale' + last;
   if (r === 'audit_failed') return 'audit failed';
   if (r === 'unaudited') return 'security unaudited';
@@ -250,6 +254,16 @@ function patchTitle(p) {
   }
   if (p.unnamed_count) {
     bits.push(p.unnamed_count + ' not named by the check');
+  }
+  var ck = p.checker || {};
+  if (ck.scheduled === false) {
+    bits.push('the patch check is installed but nothing schedules it — re-run install.sh');
+  }
+  if (ck.build === 'other') {
+    bits.push('this host\'s patch check is not the build this server ships, whatever ' +
+              'its version says — re-run install.sh to update it');
+  } else if (ck.build === 'unreported') {
+    bits.push('this host\'s patch check predates build reporting — re-run install.sh to verify it');
   }
   return bits.join(' · ');
 }
