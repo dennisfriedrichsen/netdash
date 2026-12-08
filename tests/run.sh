@@ -2534,7 +2534,8 @@ fi
 cp "$1" "$CRONSTORE"
 SH
   chmod +x "$CRONDIR/bin/crontab"
-  sed -n '/^schedule_cron() {/,/^}/p' "$ROOT/collectors/install.sh" > "$CRONDIR/fn.sh"
+  sed -n -e '/^schedule_cron() {/,/^}/p' -e '/^verify_schedule() {/,/^}/p' \
+    "$ROOT/collectors/install.sh" > "$CRONDIR/fn.sh"
 
   run_cron() { # store, strict -> prints the resulting crontab
     CRONSTORE="$1" STRICT="${2:-}" PATH="$CRONDIR/bin:/usr/bin:/bin" \
