@@ -1741,15 +1741,29 @@ from datetime import date
 # Cycle data captured from endoflife.date, not fetched: the suite runs with no
 # network. Only the shapes the matcher depends on are kept.
 eol._CACHE.update({
- # isEoes/eoesFrom captured alongside isEol/eolFrom: Debian 12 has already
- # passed eolFrom (Security Team handoff) but not eoesFrom (its own LTS Team
- # stepping back), and Debian 11 has now passed both.
- "debian":  {"ts":9e9,"releases":[{"name":"13","isEol":False,"eolFrom":"2028-08-09",
-                                    "isEoes":False,"eoesFrom":"2030-06-30"},
-                                  {"name":"12","isEol":True,"eolFrom":"2026-07-11",
-                                   "isEoes":False,"eoesFrom":"2028-06-30"},
-                                  {"name":"11","isEol":True,"eolFrom":"2024-08-14",
-                                   "isEoes":True,"eoesFrom":"2026-08-31"}]},
+ # Captured from endoflife.date on 2026-12-08. eolFrom is the end of Debian's
+ # free LTS; eoesFrom is Freexian's commercial ELTS, five years later. 12 is
+ # past eoasFrom (Security Team handoff) and still in free LTS; 11 is past
+ # eolFrom with ELTS running to 2031.
+ "debian":  {"ts":9e9,"releases":[{"name":"13","isEoas":False,"eoasFrom":"2028-08-09",
+                                    "isEol":False,"eolFrom":"2030-06-30",
+                                    "isEoes":False,"eoesFrom":"2035-06-30"},
+                                  {"name":"12","isEoas":True,"eoasFrom":"2026-07-11",
+                                   "isEol":False,"eolFrom":"2028-06-30",
+                                   "isEoes":False,"eoesFrom":"2033-06-30"},
+                                  {"name":"11","isEoas":True,"eoasFrom":"2024-08-14",
+                                   "isEol":True,"eolFrom":"2026-08-31",
+                                   "isEoes":False,"eoesFrom":"2031-06-30"}]},
+ # AlmaLinux cycles are majors, each naming its newest minor.
+ "almalinux": {"ts":9e9,"releases":[{"name":"10","isEoas":False,"eoasFrom":"2030-05-31",
+                                     "isEol":False,"eolFrom":"2035-05-31",
+                                     "latest":{"name":"10.3"}},
+                                    {"name":"9","isEoas":False,"eoasFrom":"2027-05-31",
+                                     "isEol":False,"eolFrom":"2032-05-31",
+                                     "latest":{"name":"9.9"}},
+                                    {"name":"8","isEoas":True,"eoasFrom":"2024-05-31",
+                                     "isEol":False,"eolFrom":"2029-05-31",
+                                     "latest":{"name":"8.10"}}]},
  # 20.04's eoesFrom is 2030 -- Ubuntu Pro ESM, paid and opt-in. A stock install
  # gets none of it, so it must not make an already-eolFrom release read supported.
  "ubuntu":  {"ts":9e9,"releases":[{"name":"24.04","isEol":False,"eolFrom":"2029-05-31"},
@@ -1786,9 +1800,19 @@ print(json.dumps({
  "truenas":       q("TrueNAS CORE 13.0 U6.8")["status"],
  "truenas_src":   q("TrueNAS CORE 13.0 U6.8")["source"],
  "old_debian":    q("Debian GNU/Linux 11 (bullseye) (x86_64)")["status"],
- "debian12":      q("Debian GNU/Linux 12 (bookworm) (x86_64)")["status"],
- "debian12_date": q("Debian GNU/Linux 12 (bookworm) (x86_64)")["eol_date"],
- "debian13_date": q("Debian GNU/Linux 13 (trixie) (x86_64)")["eol_date"],
+ "debian12":      q("Debian GNU/Linux 12 (bookworm) (x86_64)"),
+ "debian13":      q("Debian GNU/Linux 13 (trixie) (x86_64)"),
+ # Same releases, with the operator stating they bought ELTS.
+ "debian13_elts": eol.lookup("Debian GNU/Linux 13 (trixie) (x86_64)",
+                             dict(cfg, extended_support=["debian"]), today=T),
+ "debian11_elts": eol.lookup("Debian GNU/Linux 11 (bullseye) (x86_64)",
+                             dict(cfg, extended_support=["debian"]), today=T),
+ "alma10":        q("AlmaLinux 10.3 (Mauve Lion) (x86_64)"),
+ "alma9":         q("AlmaLinux 9.9 (Moss Jungle Cat) (x86_64)"),
+ "alma9_old":     q("AlmaLinux 9.4 (Seafoam Ocelot) (x86_64)"),
+ "alma8":         q("AlmaLinux 8.10 (Cerulean Leopard) (x86_64)"),
+ "alma_parse":    eol.parse_os("AlmaLinux 10.3 (Mauve Lion) (x86_64)"),
+ "rocky_parse":   eol.parse_os("Rocky Linux 9.6 (Blue Onyx) (x86_64)"),
  "ubuntu_esm":    q("Ubuntu 20.04.6 LTS (x86_64)")["status"],
  "no_eol_date":   q("macOS 26.6.2 (arm64)")["status"],
  "unmatched":     q("Plan 9 from Bell Labs")["status"],
@@ -1826,14 +1850,32 @@ PY
         "assert d['slackware']=='supported' and d['slackware_cyc']=='15.0' and d['old_slackware']=='eol', d" "$J"
   check "a past-EOL release reads eol" \
         "assert d['old_debian']=='eol', d" "$J"
-  # Debian's LTS Team takes over for free the moment the Security Team steps
-  # back (https://www.debian.org/News/2026/20260712) -- eolFrom marks that
-  # handover, not an ending, so a release between eolFrom and eoesFrom must
-  # still read supported, against the later date.
-  check "Debian between eolFrom and eoesFrom reads supported, not eol" \
-        "assert d['debian12']=='supported' and d['debian12_date']=='2028-06-30', d" "$J"
-  check "a Debian release still in regular support also reports its eoes date" \
-        "assert d['debian13_date']=='2030-06-30', d" "$J"
+  # endoflife.date's Debian eolFrom is the end of free LTS; eoesFrom is
+  # Freexian's commercial ELTS. Counting the latter by default added five
+  # years to every Debian host (issue #42).
+  check "Debian 13 ends with free LTS in 2030, not commercial ELTS in 2035" \
+        "e=d['debian13']; assert (e['status'],e['eol_date'],e['coverage'])==('supported','2030-06-30','standard'), e" "$J"
+  check "Debian 12 reads 2028-06-30 and is in its security-only phase" \
+        "e=d['debian12']; assert (e['status'],e['eol_date'],e['phase'])==('supported','2028-06-30','security'), e" "$J"
+  check "the paid phase is named as context but not counted" \
+        "assert d['debian13']['extended_until']=='2035-06-30', d['debian13']" "$J"
+  # Only an explicit statement in server.json counts ELTS, and then the
+  # result says it is the paid phase.
+  check "eol.extended_support counts ELTS and labels it extended" \
+        "e=d['debian13_elts']; assert (e['eol_date'],e['coverage'],e['extended_until'])==('2035-06-30','extended',None), e" "$J"
+  check "a release past free LTS on bought ELTS reads supported, phase extended" \
+        "e=d['debian11_elts']; assert (e['status'],e['phase'])==('supported','extended'), e" "$J"
+  # AlmaLinux had no rule at all and read unknown forever (issue #44).
+  check "AlmaLinux and Rocky Linux are recognised" \
+        "assert d['alma_parse']==['almalinux','10.3'] and d['rocky_parse']==['rocky-linux','9.6'], d" "$J"
+  check "AlmaLinux minors resolve to their major cycle" \
+        "assert (d['alma10']['cycle'],d['alma10']['eol_date'],d['alma9']['eol_date'])==('10','2035-05-31','2032-05-31'), d" "$J"
+  # A major line is supported; a minor release stops getting fixes when the
+  # next one ships. The cycle date is the major's and says so.
+  check "the newest AlmaLinux minor is not flagged, an older one is superseded" \
+        "assert d['alma9']['superseded_by'] is None and d['alma9_old']['superseded_by']=='9.9' and d['alma9_old']['scope']=='major', d" "$J"
+  check "AlmaLinux 8 past active support reads security phase" \
+        "assert (d['alma8']['status'],d['alma8']['phase'],d['alma8']['superseded_by'])==('supported','security',None), d['alma8']" "$J"
   # Ubuntu's own extended phase is Extended Security Maintenance -- paid,
   # opt-in via Ubuntu Pro, and absent on a stock install. It must not rescue
   # an eolFrom release the way Debian's free LTS does.

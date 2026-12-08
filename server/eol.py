@@ -35,6 +35,10 @@ _RULES = [
     (re.compile(r"^Debian\b.*?(\d[\d.]*)", re.I), "debian"),
     (re.compile(r"^Ubuntu\s+(\d+\.\d+(?:\.\d+)?)", re.I), "ubuntu"),
     (re.compile(r"^Fedora\b.*?(\d+)", re.I), "fedora"),
+    # RHEL rebuilds: the cycle is the major ("10"), the reported version a
+    # minor ("10.3"). See _MINOR_FOLLOWS_MAJOR for why that difference matters.
+    (re.compile(r"^AlmaLinux\s+(\d[\d.]*)", re.I), "almalinux"),
+    (re.compile(r"^Rocky\s+Linux\s+(\d[\d.]*)", re.I), "rocky-linux"),
     (re.compile(r"^Alpine\s+Linux\s+v?(\d[\d.]*)", re.I), "alpine-linux"),
     (re.compile(r"^FreeBSD\s+(\d[\d.]*)", re.I), "freebsd"),
     (re.compile(r"^OpenBSD\s+(\d[\d.]*)", re.I), "openbsd"),
@@ -50,12 +54,20 @@ _RULES = [
 _ROLLING = [re.compile(p, re.I) for p in (r"^Arch\s+Linux", r"^openSUSE\s+Tumbleweed",
                                           r"^openSUSE\s+Slowroll")]
 
-# Products whose endoflife.date "eoes" (extended) phase is free and applies
-# to every install by default, so it is safe to treat as the real end of
-# support rather than the "eol" phase before it. See the comment in lookup()
-# -- this is not true of every product that has an eoes phase (Ubuntu's is
-# paid ESM), so the set is deliberately an allowlist, not a default.
-_FREE_EXTENDED_SUPPORT = {"debian"}
+# endoflife.date's "eoes" (extended) phase is, for every product netdash
+# matches, something bought: Ubuntu Pro ESM, Freexian's Debian ELTS. A stock
+# install gets none of it, so it never counts unless server.json lists the
+# product in eol.extended_support -- a statement that this fleet has paid for
+# it. Debian used to be allowlisted here, back when its eolFrom marked the
+# Security Team's handover to the free LTS Team; upstream now puts the end of
+# that free LTS in eolFrom and commercial ELTS in eoesFrom, and trusting the
+# latter silently added five years (issue #42).
+
+# Products where a major release is supported as a line, but only its newest
+# minor gets fixes: AlmaLinux 9.4 stops receiving updates the day 9.5 ships,
+# and `dnf upgrade` is what moves a host along. The cycle date therefore holds
+# only for a host that keeps up, which the result says rather than implies.
+_MINOR_FOLLOWS_MAJOR = {"almalinux", "rocky-linux"}
 
 # product -> {"ts": fetched_at, "releases": [...]}
 _CACHE = {}
@@ -171,22 +183,15 @@ def lookup(os_string, cfg, today=None):
     if not rel:
         return _unknown(product)
 
-    # endoflife.date models a further support phase after "eol" via
-    # isEoes/eoesFrom for several products, but what that phase actually *is*
-    # differs by vendor, so trusting it is not safe in general. Debian's is
-    # its own LTS Team taking over from the Security Team, free and on by
-    # default for every install -- eolFrom there marks a handover, not an
-    # ending (https://www.debian.org/News/2026/20260712), so eoesFrom is the
-    # boundary that actually means "abandoned". Ubuntu's eoes is Extended
-    # Security Maintenance: paid, opt-in via Ubuntu Pro, and absent on a
-    # stock install -- trusting it there would call an unpatched-since-2025
-    # box "supported" until 2030. Anything not in this set keeps using
-    # eolFrom/isEol, which undersells support at worst rather than oversells
-    # it -- the safer direction to be wrong in for a product not checked here.
-    if product in _FREE_EXTENDED_SUPPORT and rel.get("eoesFrom"):
-        is_eol, eol_from = bool(rel.get("isEoes")), rel.get("eoesFrom")
+    # Free support ends at eolFrom. eoesFrom, where a product has one, is a
+    # paid phase (see extended_support above) and counts only when this fleet
+    # says it has bought it -- and then the result says "extended" so the
+    # badge can never pass a paid contract off as the distribution's own.
+    extended = set(cfg.get("extended_support") or ())
+    if product in extended and rel.get("eoesFrom"):
+        is_eol, eol_from, coverage = bool(rel.get("isEoes")), rel.get("eoesFrom"), "extended"
     else:
-        is_eol, eol_from = bool(rel.get("isEol")), rel.get("eolFrom")
+        is_eol, eol_from, coverage = bool(rel.get("isEol")), rel.get("eolFrom"), "standard"
 
     # isEol/isEoes are precomputed upstream, so no date arithmetic is needed
     # for the verdict itself -- only for "how long left".
@@ -199,8 +204,40 @@ def lookup(os_string, cfg, today=None):
     else:
         days = (datetime.strptime(eol_from, "%Y-%m-%d").date() - today).days
         status = "eol_soon" if days <= warn_days else "supported"
-    return {"status": status, "source": "endoflife.date", "product": product,
-            "cycle": rel.get("name"), "eol_date": eol_from, "days_left": days}
+
+    # Which phase of support the release is in today. "security" is past
+    # eoasFrom: still patched, no longer maintained otherwise (Debian's LTS
+    # Team, AlmaLinux 8). "extended" is running on the paid phase.
+    if status == "eol":
+        phase = None
+    elif coverage == "extended" and rel.get("isEol"):
+        phase = "extended"
+    elif rel.get("isEoas"):
+        phase = "security"
+    else:
+        phase = "active"
+
+    out = {"status": status, "source": "endoflife.date", "product": product,
+           "cycle": rel.get("name"), "eol_date": eol_from, "days_left": days,
+           "coverage": coverage, "phase": phase,
+           # The paid phase this fleet has not claimed: shown as context, so
+           # "EOL" on a box that could buy five more years says so.
+           "extended_until": (rel.get("eoesFrom") if coverage == "standard"
+                              else None)}
+    if product in _MINOR_FOLLOWS_MAJOR:
+        latest = (rel.get("latest") or {}).get("name")
+        out["scope"] = "major"
+        out["superseded_by"] = (latest if latest and _ver_lt(version, latest)
+                                else None)
+    return out
+
+
+def _ver_lt(a, b):
+    """'9.4' < '9.10', numerically. Anything unparsable compares as not-less."""
+    try:
+        return [int(x) for x in str(a).split(".")] < [int(x) for x in str(b).split(".")]
+    except ValueError:
+        return False
 
 
 def _unknown(product=None):

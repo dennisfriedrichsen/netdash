@@ -91,7 +91,8 @@
     "enabled": true,
     "refresh_hours": 24,
     "warn_days": 30,
-    "overrides": {}
+    "overrides": {},
+    "extended_support": []
   },
   "services": {
     "interval_seconds": 60,

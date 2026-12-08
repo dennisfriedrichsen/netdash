@@ -57,7 +57,8 @@ DEFAULTS = {
     # Whether a host's OS is still supported upstream, from endoflife.date.
     # Sends nothing about the fleet: it fetches public product files and matches
     # locally. Set "enabled": false to make no outbound request at all.
-    "eol": {"enabled": True, "refresh_hours": 24, "warn_days": 30, "overrides": {}},
+    "eol": {"enabled": True, "refresh_hours": 24, "warn_days": 30, "overrides": {},
+            "extended_support": []},
     # Downsampled history kept long after the raw samples are gone. 400 days so
     # "this time last year" is always answerable, not just sometimes.
     # keep_event_days null means events are never pruned: they are a few

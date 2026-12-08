@@ -515,16 +515,29 @@ cache, so a slow or unreachable endoflife.date can never delay the dashboard —
 it just leaves the badge unknown. A failed refresh keeps the previous cache;
 release dates move on the scale of months, so yesterday's copy is still right.
 
-**Debian's own eol date is a handover, not an ending.** endoflife.date's
-`eolFrom` for Debian marks the Security Team stepping back — Debian's own LTS
-Team then covers the release for two more years, free and on by default for
-every install ([announcement](https://www.debian.org/News/2026/20260712)), so
-netdash treats *that* date (`eoesFrom`) as Debian's real EOL. This is a
-Debian-specific allowlist, not a general rule: Ubuntu's equivalent field is
-Extended Security Maintenance, paid and opt-in via Ubuntu Pro, so a stock
-install gets none of it — trusting it there would read an unpatched-since-2025
-box as supported until 2030. Absent a product-specific reason to trust it, an
-`eolFrom` release reads EOL.
+**The date is free support, never a paid phase, unless you say so.**
+endoflife.date models a further "extended" phase (`eoesFrom`) after `eolFrom`
+for several products, and for every one netdash matches it is something
+bought: Ubuntu Pro ESM, Freexian's Debian ELTS. A stock install gets none of
+it, so by default it is shown only as context ("paid extended support runs to
+2035 and is not counted") and the badge uses `eolFrom` — for Debian 13 that is
+2030-06-30, the end of Debian's own free LTS. If the fleet has bought it, list
+the product and the badge counts it, labelled as the paid phase:
+
+```json
+"eol": { "extended_support": ["debian"] }
+```
+
+The API also reports `phase`: `active`, `security` (past upstream's end of
+active support; Debian's LTS Team, AlmaLinux 8) or `extended` (on a phase you
+listed above).
+
+**AlmaLinux and Rocky Linux** are matched by major release (`10`, `9`), which is
+what upstream supports as a line. Only the newest minor of that line gets fixes,
+though, so the date holds for a host that keeps taking `dnf upgrade`; one still
+on 9.4 after 9.9 has shipped is reported with `superseded_by` and shown on its
+host page as *minor release behind*, rather than inheriting the full major
+lifecycle.
 
 ## Bare metal, VM or container
 

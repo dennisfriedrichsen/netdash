@@ -822,8 +822,33 @@ function eolBadge(e) {
        ' \u2014 upstream ships no further fixes' +
        (e.source === 'config' ? ', per server.json' : ', per endoflife.date') + '.')
     : ('End of life in ' + e.days_left + ' days, on ' + e.eol_date + ' (endoflife.date).');
+  var cov = eolCoverageText(e);
+  if (cov) b.title += ' ' + cov;
   if (e.acknowledged) b.title += ' Acknowledged.';
   return b;
+}
+
+/* What the end-of-life date does and does not cover. The date is free
+   upstream support unless server.json claims a paid extended phase for the
+   product, and then it says so; a paid phase the fleet has not claimed is
+   mentioned, never counted. For a RHEL rebuild the date is the major line's,
+   and holds only for a host that keeps taking minor releases. */
+function eolCoverageText(e) {
+  if (!e) return '';
+  var out = [];
+  if (e.coverage === 'extended') {
+    out.push('Date is the paid extended-support phase listed in eol.extended_support,' +
+             ' not the distribution\'s free support.');
+  } else if (e.extended_until) {
+    out.push('Free support only; paid extended support runs to ' + e.extended_until +
+             ' and is not counted.');
+  }
+  if (e.phase === 'security') out.push('Security fixes only from here on.');
+  if (e.superseded_by) {
+    out.push(e.cycle + '.x fixes ship only in its newest minor release, ' +
+             e.superseded_by + '; this host is behind it until it upgrades.');
+  }
+  return out.join(' ');
 }
 
 /* How a host's virtualisation reads in prose, including where the answer came
@@ -1887,11 +1912,15 @@ function renderDetail(host, data, range) {
      the patch panel on purpose: pending updates are work you can do, and a
      release nobody ships fixes for is not. */
   var ee = c.eol;
-  if (ee && EOL[ee.status]) {
+  /* A superseded minor release (AlmaLinux 9.4 once 9.6 is out) is shown too,
+     as information: the major line is supported, this exact release is not
+     getting fixes, and the patch panel is where the upgrade shows up. */
+  if (ee && (EOL[ee.status] || ee.superseded_by)) {
+    var spec5 = EOL[ee.status] || { label: 'Minor release behind', css: 'var(--st-warn)' };
     var p5 = el('div', 'panel');
     p5.appendChild(el('h2', null, 'Support status'));
-    var eb = el('div', 'big', EOL[ee.status].label);
-    eb.style.color = ee.acknowledged ? 'var(--st-none)' : EOL[ee.status].css;
+    var eb = el('div', 'big', spec5.label);
+    eb.style.color = ee.acknowledged ? 'var(--st-none)' : spec5.css;
     eb.style.fontSize = '26px';
     p5.appendChild(eb);
     p5.appendChild(el('div', 'sub',
@@ -1901,7 +1930,10 @@ function renderDetail(host, data, range) {
         ? ' · ' + ee.days_left + ' days left' : '')));
     p5.appendChild(el('div', 'sub', ee.status === 'eol'
       ? 'Upstream ships no further fixes for this release.'
-      : 'Still supported, but not for much longer.'));
+      : ee.status === 'eol_soon' ? 'Still supported, but not for much longer.'
+      : 'The ' + ee.cycle + ' line is supported; this minor release is not.'));
+    var cov = eolCoverageText(ee);
+    if (cov) p5.appendChild(el('div', 'sub', cov));
     p5.appendChild(el('div', 'sub',
       ee.source === 'config' ? 'per server.json' : 'per endoflife.date'));
     if (ee.acknowledged && ee.status === 'eol_soon') {
