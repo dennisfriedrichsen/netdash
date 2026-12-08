@@ -221,6 +221,9 @@ def _patches(cfg):
         "source": "hubitat-cloud",
         "detail": ("%s available" % version).strip() if available
                   else "no per-package security classification on Hubitat",
+        # The platform has no security classification at all, so a null
+        # count is that and not a failed audit (see PATCH-CHECKS.md).
+        "audit": "unsupported",
     }
     _PATCH_CACHE.update(ts=now, value=value)
     return value

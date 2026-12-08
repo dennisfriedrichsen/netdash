@@ -190,6 +190,9 @@ def _patches(device, now):
         "detail": ("firmware newer than %s available" % device.get("firmwareVersion")
                    if updatable else
                    "no per-package security classification on UniFi OS"),
+        # The platform has no security classification at all, so a null
+        # count is that and not a failed audit (see PATCH-CHECKS.md).
+        "audit": "unsupported",
     }
 
 

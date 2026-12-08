@@ -1920,6 +1920,10 @@ print(json.dumps({
   "legacy":  s()["checker"]["build"],
   "unsched_stale_text": s(patch_checked_at=now-8*86400,patch_schedule=0)["checker"],
   "legacy_parser_gone": "pkg version -vRL= | grep -c ." not in open(bsd).read(),
+  # Appliances polled by the server have no classification at all; without
+  # saying so their null count read "security unaudited".
+  "pollers_say_unsupported": {m: '"audit": "unsupported"' in open(f"{root}/server/{m}.py").read()
+                              for m in ("truenas","unifi","hubitat")},
   "kept": kept,
   "sched_yes": sched("17 3 * * * /usr/local/bin/netdash-patchcheck >/dev/null 2>&1\n"),
   "sched_note": sched("# Patchcheck unsupported on DragonFly; not scheduled.\n"),
@@ -1938,6 +1942,8 @@ PY
         "assert d['jail_sha']==d['file_sha'], d" "$J"
   check "the server knows its own build, a different one, and one that says nothing" \
         "assert (d['current'],d['other'],d['legacy'])==('current','other','unreported'), d" "$J"
+  check "every server-side poller declares its audit unsupported" \
+        "assert all(d['pollers_say_unsupported'].values()), d['pollers_say_unsupported']" "$J"
   check "the legacy progress-line counter is not in the shipped checker" \
         "assert d['legacy_parser_gone'], d" "$J"
   # Issue #52: a legacy "unsupported; not scheduled" note kept DragonFly and
