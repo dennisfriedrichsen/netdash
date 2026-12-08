@@ -45,7 +45,10 @@ function reachShort(h) {
        and nothing on it is being scheduled. Read off `via` rather than
        sniffing the detail string for words. */
     if ((r.via || '').indexOf('banner:') === 0) {
-      return 'not scheduling — kernel up, userspace dead';
+      /* Down on a banner check means every service check was silent while
+         the kernel answered. Whether that is all of userspace is in the
+         detail, and depends on how many services were asked. */
+      return 'services silent — kernel up';
     }
     return 'no reply' + (r.address ? ' from ' + r.address : '');
   }

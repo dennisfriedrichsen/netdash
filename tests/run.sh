@@ -3101,11 +3101,11 @@ def serve(mode):
             except OSError: return
             if mode == "greet": c.sendall(b"SSH-2.0-OpenSSH_10.0p2 Debian-5\r\n")
             if mode == "mute":  continue          # hold it open, say nothing
-            c.close()
+            c.close()                             # "hangup": accept, then close
     threading.Thread(target=run, daemon=True).start()
     return port
 
-greet, mute = serve("greet"), serve("mute")
+greet, mute, mute2, hangup = serve("greet"), serve("mute"), serve("mute"), serve("hangup")
 closed = socket.socket(); closed.bind(("127.0.0.1", 0))
 shut = closed.getsockname()[1]; closed.close()   # nothing listening here
 
@@ -3123,6 +3123,14 @@ print(json.dumps({
   "healthy_mixed": reach.probe("127.0.0.1", ["icmp","banner:%d" % greet], 2)[0],
   # A host with no sshd must not be called down by a check that cannot answer.
   "nosshd_mixed":  reach.probe("127.0.0.1", ["icmp","banner:%d" % shut], 2)[0],
+  # Issue #51: one service greeting proves userspace runs, so another that
+  # hangs up or stays silent is that service's problem, not the host's.
+  "hangup_banner": reach.banner("127.0.0.1", hangup, 2),
+  "hangup_greet":  reach.probe("127.0.0.1", ["banner:%d" % hangup,"banner:%d" % greet], 2),
+  "hangup_icmp":   reach.probe("127.0.0.1", ["icmp","banner:%d" % hangup], 2)[0],
+  "mute_greet":    reach.probe("127.0.0.1", ["icmp","banner:%d" % mute,"banner:%d" % greet], 2),
+  "one_mute":      reach.probe("127.0.0.1", ["icmp","banner:%d" % mute], 2)[2],
+  "two_mute":      reach.probe("127.0.0.1", ["icmp","banner:%d" % mute,"banner:%d" % mute2], 2),
   "parse_banner":  list(reach.parse_check("banner:22")),
   "levels":        [reach.LEVEL["icmp"], reach.LEVEL["tcp"], reach.LEVEL["banner"]],
 }))
@@ -3135,7 +3143,7 @@ PYEOF
   check "a port that accepts and then says nothing reads down" \
         "assert d['mute_banner']=='down', d" "$J"
   check "and says why, in words that name the failure" \
-        "assert 'userspace wedged' in d['mute_detail'], d" "$J"
+        "assert 'service not answering' in d['mute_detail'], d" "$J"
   check "a service that greets reads up" \
         "assert d['greet_banner']=='up', d" "$J"
   # This is the flaw the banner check exists to cover.
@@ -3151,6 +3159,19 @@ PYEOF
   # a machine with no sshd is not a machine that is down.
   check "no listener means the service check abstains rather than fails" \
         "assert d['closed_banner']=='error' and d['nosshd_mixed']=='up', d" "$J"
+  # A process accepted and closed it: a running userspace refusing this
+  # server, which is not a wedge (issue #51).
+  check "a service that hangs up without a banner abstains, never down" \
+        "assert d['hangup_banner'][0]=='error' and 'wedged' not in d['hangup_banner'][1] and d['hangup_icmp']=='up', d" "$J"
+  check "one banner answering outranks another that hung up" \
+        "assert d['hangup_greet'][0]=='up' and 'SSH-2.0' in d['hangup_greet'][2], d" "$J"
+  check "one banner answering outranks another that is silent, which is still named" \
+        "s,via,det=d['mute_greet']; assert s=='up' and via.startswith('banner:') and 'silent' in det, d" "$J"
+  # The host-wide claim needs more than one witness.
+  check "a single silent service says userspace MAY be wedged" \
+        "assert 'may be wedged' in d['one_mute'], d" "$J"
+  check "two silent services say userspace is wedged" \
+        "assert d['two_mute'][0]=='down' and d['two_mute'][2].endswith('userspace wedged'), d" "$J"
   check "banner specs parse and carry the service level" \
         "assert d['parse_banner']==['banner',22] and d['levels']==['kernel','kernel','service'], d" "$J"
 fi

@@ -177,16 +177,23 @@ def banner(addr, port, timeout):
         s.settimeout(timeout)
         data = s.recv(128)
     except (socket.timeout, TimeoutError):
+        # One silent service is evidence about that service. Whether the
+        # whole of userspace has stopped is for probe() to weigh against the
+        # other checks, so the wording here stops short of it.
         return DOWN, ("port %d accepted the connection but sent nothing in %gs "
-                      "-- kernel alive, userspace wedged" % (port, timeout))
+                      "-- kernel alive, service not answering" % (port, timeout))
     except OSError as e:
         return ERROR, "%s reading from %d: %s" % (type(e).__name__, port, e)
     finally:
         s.close()
 
     if not data:
-        return DOWN, ("port %d closed without a banner -- kernel alive, "
-                      "userspace wedged" % port)
+        # Closing a connection it accepted is something a process did: sshd
+        # past MaxStartups, tcpwrappers, a fail2ban-style deny of this server.
+        # That is a refusal from a running userspace, not a wedged one, so the
+        # check cannot answer its question either way.
+        return ERROR, ("port %d closed the connection without a banner "
+                       "(service refused this server)" % port)
     text = data.decode("utf-8", "replace").splitlines()[0].strip()
     return UP, "banner from %d: %s" % (port, text[:60])
 
@@ -208,6 +215,14 @@ def probe(addr, checks, timeout):
     whose userspace is not, and reporting that as "up" because it answered a
     ping is the false reassurance this whole module exists to prevent.
 
+    And the limit on it: a SERVICE check that passes outranks one that fails.
+    A banner on one port is direct proof that userspace is being scheduled, so
+    a silent service on another port is that service's problem, not the
+    host's, and is reported alongside the UP rather than over it (issue #51).
+    Only when every service check is silent does the host read down, and the
+    claim that userspace as a whole is wedged is made only when more than one
+    independent service says so.
+
     That asymmetry is also why this can no longer return early on the first UP:
     a later service check may still overturn it.
     """
@@ -219,7 +234,8 @@ def probe(addr, checks, timeout):
     # precedence is not a severity ordering and collapsing them got it wrong:
     # any check that could not run outranks any that ran and failed, no matter
     # which came first in the list.
-    service_down = None
+    service_up = None
+    service_down = []
     up = None
     err = None
     down = None
@@ -236,8 +252,10 @@ def probe(addr, checks, timeout):
         else:
             state, detail = banner(ip, port, timeout)
 
-        if state == DOWN and LEVEL[kind] == SERVICE:
-            service_down = service_down or (DOWN, spec, detail)
+        if LEVEL[kind] == SERVICE and state == DOWN:
+            service_down.append((DOWN, spec, detail))
+        elif LEVEL[kind] == SERVICE and state == UP:
+            service_up = service_up or (UP, spec, detail)
         elif state == UP:
             up = up or (UP, spec, detail)
         elif state == ERROR:
@@ -245,7 +263,20 @@ def probe(addr, checks, timeout):
         else:
             down = down or (DOWN, spec, detail)
 
-    # Order is the precedence: proven-wedged, then any sign of life, then an
-    # inability to tell, then a plain no-answer.
-    return (service_down or up or err or down
+    if service_up:
+        if service_down:
+            st, via, detail = service_up
+            return st, via, "%s; but %s silent: %s" % (
+                detail, service_down[0][1], service_down[0][2])
+        return service_up
+    if service_down:
+        st, via, detail = service_down[0]
+        ports = sorted({d[1] for d in service_down})
+        if len(ports) > 1:
+            return st, via, ("%s accepted connections and sent nothing "
+                             "-- kernel alive, userspace wedged" % ", ".join(ports))
+        return st, via, detail + " (only check of its kind; userspace may be wedged)"
+    # Order is the precedence: any sign of life, then an inability to tell,
+    # then a plain no-answer.
+    return (up or err or down
             or (ERROR, None, "no checks configured"))
