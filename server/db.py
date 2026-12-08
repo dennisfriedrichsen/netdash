@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS samples (
     patch_detail       TEXT,
     -- 1 / 0 / NULL. NULL means the host has no way to answer, not "no".
     patch_reboot       INTEGER,
+    -- Whether the security audit ran: ok / failed / partial / unsupported.
+    -- NULL from a patch check older than the field, which says nothing.
+    patch_audit        TEXT,
     -- Vestigial. The security package names used to ride here on every sample,
     -- capped at six by the collector because of what that cost; they live in
     -- patch_pending now and this is written NULL. Kept only so a rollback onto
@@ -410,6 +413,7 @@ _ADDED_COLUMNS = {
         ("patch_detail", "TEXT"),
         ("patch_reboot", "INTEGER"),
         ("patch_packages", "TEXT"),
+        ("patch_audit", "TEXT"),
         ("collector_version", "TEXT"),
         ("mem_pct", "REAL"),
         ("virt", "TEXT"),
@@ -710,8 +714,9 @@ def insert_sample(conn, payload, source="push", peer=None):
                  (host, ts, os, source, cpu_pct, mem_used_bytes, mem_total_bytes, mem_pct,
                   uptime_seconds,
                   patch_security, patch_other, patch_checked_at, patch_source, patch_detail,
-                  patch_reboot, patch_packages, collector_version, virt, peer_addr)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  patch_reboot, patch_packages, collector_version, virt, peer_addr,
+                  patch_audit)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 payload["host"],
                 ts,
@@ -737,6 +742,7 @@ def insert_sample(conn, payload, source="push", peer=None):
                 payload.get("collector_version"),
                 payload.get("virt"),
                 peer,
+                p.get("audit") if isinstance(p.get("audit"), str) else None,
             ),
         )
         sid = cur.lastrowid
@@ -746,7 +752,11 @@ def insert_sample(conn, payload, source="push", peer=None):
         # pending. A collector whose patchcheck has never run, or has stopped
         # reporting, has told us nothing -- and wiping the list on that silence
         # would drop every ack with it the moment the check came back.
-        if p.get("checked_at") is not None:
+        #
+        # Nor may an audit that failed: it named nothing because it looked at
+        # nothing, and taking its empty list as the answer would clear the
+        # last-known findings and every ack on them (issue #47, #50).
+        if p.get("checked_at") is not None and p.get("audit") != "failed":
             _set_patch_pending(conn, payload["host"], p.get("packages"))
         for d in payload.get("disks") or []:
             conn.execute(

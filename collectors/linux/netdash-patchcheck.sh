@@ -45,6 +45,10 @@ SEC=null        # security-classified count; null means "cannot classify"
 OTH=null        # everything else pending
 SRC=unknown
 DET=""
+# Whether a security classification actually ran, apart from its count:
+# ok (SEC is its answer, zero included), failed (it did not run; SEC is null),
+# or unsupported (this platform publishes none). See the BSD check's note.
+AUDST=""
 META=""         # when the package metadata was last known current, if knowable
 REFRESHED=0     # 1 once this run has brought the metadata up to date
 REFRESH_FAILED=0
@@ -102,13 +106,22 @@ if command -v apt-get >/dev/null 2>&1; then
   # covers both. The test is applied to the parenthesised part alone: matching
   # the whole line counts any package whose *name* contains "security". A
   # package name cannot contain "(", so the cut is unambiguous.
-  UPG=$(run apt-get --just-print -o Debug::NoLocking=true dist-upgrade)
+  #
+  # A simulation that fails prints no Inst lines, which would count as a clean
+  # zero; its exit status says whether there was an answer at all.
+  UPGRC=0
+  UPG=$(apt-get --just-print -o Debug::NoLocking=true dist-upgrade 2>/dev/null) || UPGRC=$?
+  if [ "$UPGRC" -eq 0 ]; then
   set -- $(printf '%s\n' "$UPG" | awk '
     /^Inst / { n++; s=$0; sub(/^[^(]*\(/,"",s); if (s ~ /-security/) sec++ }
     END { printf "%d %d\n", sec+0, n-sec+0 }')
   SEC=${1:-0}; OTH=${2:-0}
   SECPKGS=$(printf '%s\n' "$UPG" | awk '
     /^Inst / { s=$0; sub(/^[^(]*\(/,"",s); if (s ~ /-security/) print $2 }' | join_names)
+  AUDST=ok
+  else
+    AUDST=failed; DET="apt-get dist-upgrade simulation failed (exit $UPGRC); nothing counted"
+  fi
 
 # ---------------------------------------------------------------- dnf ----
 elif command -v dnf5 >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1; then
@@ -128,11 +141,22 @@ elif command -v dnf5 >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1; then
   for d in /var/cache/libdnf5 /var/cache/dnf; do
     META=$(mtime "$d"); [ -n "$META" ] && break
   done
-  SECOUT=$(run $DNF -q check-update --security)
-  SEC=$(printf '%s\n' "$SECOUT" | awk 'NF==3 && $1 ~ /\./ {n++} END{print n+0}')
-  SECPKGS=$(printf '%s\n' "$SECOUT" | awk 'NF==3 && $1 ~ /\./ {print $1}' | join_names)
-  ALL=$(count_dnf)
-  OTH=$((ALL - SEC)); [ "$OTH" -ge 0 ] || OTH=0
+  # 0 and 100 are answers; anything else (a broken repo, no updateinfo
+  # support) is a check that did not run, and its empty output is not zero.
+  SECRC=0
+  SECOUT=$($DNF -q check-update --security 2>/dev/null) || SECRC=$?
+  case "$SECRC" in
+    0|100)
+      AUDST=ok
+      SEC=$(printf '%s\n' "$SECOUT" | awk 'NF==3 && $1 ~ /\./ {n++} END{print n+0}')
+      SECPKGS=$(printf '%s\n' "$SECOUT" | awk 'NF==3 && $1 ~ /\./ {print $1}' | join_names)
+      ALL=$(count_dnf)
+      OTH=$((ALL - SEC)); [ "$OTH" -ge 0 ] || OTH=0
+      ;;
+    *)
+      AUDST=failed; DET="$DNF check-update --security failed (exit $SECRC); nothing counted"
+      ;;
+  esac
 
 # ------------------------------------------------------------- pacman ----
 elif command -v pacman >/dev/null 2>&1; then
@@ -184,11 +208,14 @@ elif command -v pacman >/dev/null 2>&1; then
       SECPKGS=$(printf '%s\n' "$AA" | join_names)
       REFRESHED=1
       SRC="pacman+arch-audit"
+      AUDST=ok
     else
       REFRESH_FAILED=1
+      AUDST=failed
     fi
-  elif [ -z "$DET" ]; then
-    DET="install arch-audit to classify security updates"
+  else
+    AUDST=unsupported
+    [ -n "$DET" ] || DET="install arch-audit to classify security updates"
   fi
 
 # ------------------------------------------------------------- zypper ----
@@ -207,15 +234,27 @@ elif command -v zypper >/dev/null 2>&1; then
       SRC=zypper-rolling
       OTH=$(run zypper --non-interactive --no-refresh --quiet list-updates | awk '$1=="v"{n++} END{print n+0}')
       DET="rolling release: no security classification available"
+      AUDST=unsupported
       ;;
     *)
       SRC=zypper-patches
       # "5 patches needed (2 security patches)"
-      OUT=$(run zypper --non-interactive --no-refresh patch-check)
-      TOTP=$(printf '%s\n' "$OUT" | sed -n 's/^\([0-9][0-9]*\) patches* needed.*/\1/p')
-      SECP=$(printf '%s\n' "$OUT" | sed -n 's/.*(\([0-9][0-9]*\) security patch.*/\1/p')
-      SEC=${SECP:-0}; TOTP=${TOTP:-0}
-      OTH=$((TOTP - SEC)); [ "$OTH" -ge 0 ] || OTH=0
+      # patch-check exits 100 with patches needed and 101 with security
+      # patches among them; anything else besides 0 is a failed check.
+      ZRC=0
+      OUT=$(zypper --non-interactive --no-refresh patch-check 2>/dev/null) || ZRC=$?
+      case "$ZRC" in
+        0|100|101)
+          TOTP=$(printf '%s\n' "$OUT" | sed -n 's/^\([0-9][0-9]*\) patches* needed.*/\1/p')
+          SECP=$(printf '%s\n' "$OUT" | sed -n 's/.*(\([0-9][0-9]*\) security patch.*/\1/p')
+          SEC=${SECP:-0}; TOTP=${TOTP:-0}
+          OTH=$((TOTP - SEC)); [ "$OTH" -ge 0 ] || OTH=0
+          AUDST=ok
+          ;;
+        *)
+          AUDST=failed; DET="zypper patch-check failed (exit $ZRC); nothing counted"
+          ;;
+      esac
       ;;
   esac
   META=$(mtime /var/cache/zypp/raw)
@@ -238,6 +277,7 @@ elif command -v apk >/dev/null 2>&1; then
   fi
   META=$(mtime /var/cache/apk)
   DET="no security classification available on Alpine"
+  AUDST=unsupported
 
 # ----------------------------------------------------------- slackpkg ----
 elif command -v slackpkg >/dev/null 2>&1; then
@@ -333,7 +373,7 @@ elif command -v slackpkg >/dev/null 2>&1; then
   # No ChangeLog means nothing was classified, so every package landed in
   # "other". That is a count, not a finding of zero security fixes.
   if [ ! -s "$SPDIR/ChangeLog.txt" ]; then
-    SEC=null; SECPKGS=""
+    SEC=null; SECPKGS=""; AUDST=failed
     DET="no slackpkg ChangeLog to classify from; run slackpkg update"
   fi
 fi
@@ -446,8 +486,14 @@ else
 fi
 [ "$REFRESH_FAILED" -eq 1 ] && DET="${DET:+$DET; }metadata refresh failed"
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s"}' \
-  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS")
+# A branch that classified without saying so classified successfully; one
+# that left SEC null without saying why could not classify.
+if [ -z "$AUDST" ]; then
+  if [ "$SEC" = null ]; then AUDST=failed; else AUDST=ok; fi
+fi
+
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s"}' \
+  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "$AUDST")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 

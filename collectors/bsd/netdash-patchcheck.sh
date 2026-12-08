@@ -54,8 +54,22 @@ OTH=null
 SRC=unknown
 DET=""
 CHECKED=""
+# Whether the package security audit actually ran, kept apart from the count:
+#   ok           it ran and SEC is its answer, zero included
+#   failed       it did not run or its answer cannot be read; SEC is null
+#   partial      it failed, but a base-system patch was found anyway; SEC
+#                counts only that, and is a floor rather than the answer
+# A count of zero must only ever mean "audited and found nothing" (issue #50).
+AUDST=""
+AUDWHY=""
 
 run() { "$@" 2>/dev/null || true; }
+
+# One more security item from a base-system check. On a host whose package
+# audit failed this is still a finding, and the only one there is.
+add_sec() {
+  if [ "$SEC" = null ]; then SEC=1; AUDST=partial; else SEC=$((SEC + 1)); fi
+}
 
 # ---- Jails, from the host ----
 # The collector lists this host's jails (see its "Jails, from the host"); this
@@ -292,13 +306,27 @@ FreeBSD|DragonFly)
   # Take the PACKAGE count, not the problem count. One chromium carrying 300
   # CVEs is a single upgrade, and counting advisories would let one busy package
   # swamp the badge -- the verified host showed 14 problems across 9 packages.
-  AUDIT=$(run pkg audit)
+  #
+  # Its exit status is read, not swallowed: 0 is a clean audit and 1 is
+  # vulnerabilities found, and anything else -- or a 1 with neither the
+  # summary nor a single "is vulnerable" header -- is an audit that did not
+  # happen (no vuln.xml, a locked or corrupt database). Swallowing it counted
+  # zero headers and published security 0 for a host nobody had audited.
+  ARC=0
+  AUDIT=$(pkg audit 2>/dev/null) || ARC=$?
   SEC=$(printf '%s\n' "$AUDIT" \
         | sed -n 's/^[0-9][0-9]* problem(s) in \([0-9][0-9]*\) package(s) found\..*/\1/p' | head -1)
   # Fallback for a release that words the summary differently: one
   # "<pkg> is vulnerable:" header is printed per affected package.
-  [ -n "$SEC" ] || SEC=$(printf '%s\n' "$AUDIT" | grep -c 'is vulnerable' || true)
-  SECPKGS=$(printf '%s\n' "$AUDIT" | awk '/is vulnerable/ {print $1}' | join_names)
+  NVULN=$(printf '%s\n' "$AUDIT" | grep -c 'is vulnerable' || true)
+  if [ -z "$SEC" ] && [ "$ARC" -eq 1 ] && [ "$NVULN" -gt 0 ]; then SEC=$NVULN; fi
+  if [ -z "$SEC" ] && [ "$ARC" -eq 0 ]; then SEC=$NVULN; fi
+  if [ -n "$SEC" ]; then
+    AUDST=ok
+    SECPKGS=$(printf '%s\n' "$AUDIT" | awk '/is vulnerable/ {print $1}' | join_names)
+  else
+    SEC=null; AUDST=failed; AUDWHY="pkg audit failed (exit $ARC)"
+  fi
 
   # Out-of-date packages, a different question from "vulnerable" -- a package
   # can be behind with no advisory against it.
@@ -385,7 +413,7 @@ FreeBSD|DragonFly)
     if [ "$OTH" = null ]; then
       DET="pkgbase host: base system not checked (pkg version failed)"
     elif [ "$NBASE" -gt 0 ] && [ -n "$BASETO" ]; then
-      SEC=$((SEC + 1))
+      add_sec
       OTH=$((OTH - NBASE))
       # What it touches, by component: FreeBSD-openssl, -openssl-dev and
       # -openssl-lib32 are all openssl. The packages say nothing of which
@@ -447,7 +475,7 @@ FreeBSD|DragonFly)
     if freebsd-update updatesready >/dev/null 2>&1; then
       # Counted as one pending security item. The count is packages plus this,
       # so the detail line says where the extra one came from.
-      SEC=$((SEC + 1))
+      add_sec
       DET="includes 1 staged base system update (freebsd-update)"
       # Named in the package list too, not just counted: netdash can
       # acknowledge a pending security state, keyed on the security count and
@@ -481,6 +509,7 @@ OpenBSD)
   fi
   SEC=$(printf '%s' "$OUT" | grep -c . || true)
   SECPKGS=$(printf '%s\n' "$OUT" | join_names)
+  AUDST=ok
   CHECKED=$NOW
 
   # No PKG_PATH needed: pkg_add(1) says that with neither TRUSTED_PKG_PATH nor
@@ -553,9 +582,20 @@ NetBSD)
   # Match on 'vulnerability' exactly. A lenient 'vulnerabilit' also matches
   # pkg-vulnerabilities in the "Cannot open" error, turning a host with no
   # database into a host with one finding.
-  AUDITED=$(run pkg_admin audit | awk '/vulnerability/ {print $2}' | sort -u)
-  SEC=$(printf '%s' "$AUDITED" | grep -c . || true)
-  SECPKGS=$(printf '%s\n' "$AUDITED" | join_names)
+  #
+  # A run that exits non-zero having named nothing is a failed audit, not a
+  # clean one: pkg_admin exits non-zero for findings, so a findings line is
+  # what makes a non-zero exit an answer.
+  PARC=0
+  PAOUT=$(pkg_admin audit 2>/dev/null) || PARC=$?
+  AUDITED=$(printf '%s\n' "$PAOUT" | awk '/vulnerability/ {print $2}' | sort -u)
+  if [ "$PARC" -eq 0 ] || [ -n "$AUDITED" ]; then
+    AUDST=ok
+    SEC=$(printf '%s' "$AUDITED" | grep -c . || true)
+    SECPKGS=$(printf '%s\n' "$AUDITED" | join_names)
+  else
+    AUDST=failed; AUDWHY="pkg_admin audit failed (exit $PARC)"
+  fi
 
   # NetBSD has no syspatch or freebsd-update equivalent: base security fixes
   # mean rebuilding from source or installing new sets. Saying so beats a
@@ -619,10 +659,13 @@ MidnightBSD)
       AUDITED=$(run mport audit | awk '/ is vulnerable:$/ { print $1 }' | sort -u)
       SEC=$(printf '%s' "$AUDITED" | grep -c . || true)
       SECPKGS=$(printf '%s\n' "$AUDITED" | join_names)
+      AUDST=ok
       DET="base system not checked"
       ;;
     *)
-      DET="packages not audited: the MidnightBSD security feed (sec.midnightbsd.org) did not answer; base system not checked"
+      AUDST=failed
+      AUDWHY="the MidnightBSD security feed (sec.midnightbsd.org) did not answer"
+      DET="base system not checked"
       ;;
   esac
   ;;
@@ -661,8 +704,13 @@ if [ -z "$CHECKED" ]; then
   exit 1
 fi
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s"}' \
-  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS")
+# Said first in the detail, so it is the first thing read about this host.
+case "$AUDST" in
+  failed|partial) DET="packages not audited: $AUDWHY${DET:+; $DET}" ;;
+esac
+
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s"}' \
+  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 

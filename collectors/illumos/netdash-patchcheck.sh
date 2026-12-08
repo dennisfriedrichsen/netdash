@@ -84,7 +84,7 @@ if command -v beadm >/dev/null 2>&1; then
 fi
 
 DET="IPS has no security classification: pending updates are counted, none as security"
-JSON=$(printf '{"security":null,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"ips-update","detail":"%s","packages":""}' \
+JSON=$(printf '{"security":null,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"ips-update","detail":"%s","packages":"","audit":"unsupported"}' \
   "$OTH" "$REBOOT" "$NOW" "$DET")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi

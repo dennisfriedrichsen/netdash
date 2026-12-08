@@ -179,6 +179,18 @@ def patches_brief(p):
         # Why an unknown is unknown: a check from before the last reboot reads
         # otherwise as a check that never ran.
         "predates_boot": p.get("predates_boot") or None,
+        # Freshness and audit coverage apart from the verdict: a current check
+        # whose audit failed is not a stale one, and neither is a clean one.
+        "freshness": p.get("freshness"),
+        "audit": p.get("audit"),
+        "unknown_reason": p.get("unknown_reason"),
+        # What a no-longer-current scan last found: history, not a finding.
+        "last_known": _drop_none({
+            "security": p["last_known"].get("security"),
+            "other": p["last_known"].get("other"),
+            "checked": iso(p["last_known"].get("checked_at")),
+            "packages": p["last_known"].get("packages") or None,
+        }) if p.get("last_known") else None,
         "acknowledged": p.get("acknowledged") or None,
         "detail": p.get("detail") or None,
     })

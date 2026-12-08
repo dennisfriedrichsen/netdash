@@ -626,7 +626,7 @@ if want patches-netbsd; then
 import re,subprocess,sys,json
 root=sys.argv[1]
 src=open(f"{root}/collectors/bsd/netdash-patchcheck.sh").read()
-awkprog=re.search(r"pkg_admin audit \| awk '(.*?)' \| sort -u", src, re.S).group(1)
+awkprog=re.search(r"\"\$PAOUT\" \| awk '(.*?)' \| sort -u", src, re.S).group(1)
 pat=re.search(r"/(vulnerabilit\w*)/", awkprog).group(1)
 
 def count(text):
@@ -781,7 +781,15 @@ if want patches-dragonfly; then
 #!/bin/sh
 case "\$*" in
   "audit -F -q"|"update -q") exit 0 ;;
-  audit) cat "$FIX/\$NETDASH_PKG_FIX/pkg-audit.txt"; exit 1 ;;
+  audit)
+    case "\$NETDASH_AUDIT" in
+      # pkg failing outright: EX_SOFTWARE, nothing on stdout.
+      fail)  exit 70 ;;
+      # pkg's "1 = found" status with no findings printed: not an answer.
+      empty1) exit 1 ;;
+      clean) echo "0 problem(s) in 0 installed package(s) found."; exit 0 ;;
+      *) cat "$FIX/\$NETDASH_PKG_FIX/pkg-audit.txt"; exit 1 ;;
+    esac ;;
   "version -vRL=") cat "$FIX/\$NETDASH_PKG_FIX/pkg-version-refresh.txt" ;;
   # The snapshot capture was taken without -o, so it is turned into the origin
   # form -o prints: FreeBSD-runtime-16.snap... becomes base/FreeBSD-runtime.
@@ -847,6 +855,27 @@ EOF
       sh "$ROOT/collectors/bsd/netdash-patchcheck.sh" --print 2>/dev/null) || J=''
   check "pkgbase with nothing pending: 0 other, base said to be checked" \
         "assert (d['security'],d['other'])==(9,0) and 'checked by pending pkg upgrades' in d['detail'], d" "$J"
+  check "a successful audit says so" \
+        "assert d['audit']=='ok', d" "$J"
+  # Issue #50: run() swallowed pkg audit's failure, the fallback counted zero
+  # "is vulnerable" headers, and the host published security 0.
+  pf() { env "PATH=$B:/usr/bin:/bin" NETDASH_CONF=/dev/null NETDASH_FIXTURES="$FIX" \
+      NETDASH_PKG_FIX=freebsd NETDASH_MOCK_OS=FreeBSD NETDASH_MOCK_REL=15.1-RELEASE-p7 "$@" \
+      sh "$ROOT/collectors/bsd/netdash-patchcheck.sh" --print 2>/dev/null; }
+  J=$(pf NETDASH_AUDIT=fail NETDASH_PKGBASE=1) || J=''
+  check "pkg audit exiting 70 is a failed audit: security null, never 0" \
+        "assert d['security'] is None and d['audit']=='failed' and d['detail'].startswith('packages not audited: pkg audit failed (exit 70)'), d" "$J"
+  J=$(pf NETDASH_AUDIT=empty1 NETDASH_PKGBASE=1) || J=''
+  check "exit 1 with no findings printed is not an answer either" \
+        "assert d['security'] is None and d['audit']=='failed', d" "$J"
+  J=$(pf NETDASH_AUDIT=clean NETDASH_PKGBASE=1) || J=''
+  check "a clean audit is a real zero" \
+        "assert d['security']==0 and d['audit']=='ok', d" "$J"
+  # A base patch found while the package audit failed is still a finding,
+  # and the count says it is a floor.
+  J=$(pf NETDASH_AUDIT=fail NETDASH_PKGBASE=1 NETDASH_PKG_PENDING=patch NETDASH_MOCK_REL=15.1-RELEASE-p6) || J=''
+  check "a failed audit with a base patch pending counts the patch, marked partial" \
+        "assert (d['security'],d['audit'])==(1,'partial') and d['detail'].startswith('packages not audited'), d" "$J"
   rm -rf "$B"
 fi
 
@@ -1616,7 +1645,15 @@ print(json.dumps({
   "security":  s(patch_security=3,patch_other=41,patch_checked_at=now-2*H),
   "updates":   s(patch_security=0,patch_other=12,patch_checked_at=now-2*H),
   "noclass":   s(patch_security=None,patch_other=7,patch_checked_at=now-2*H),
-  "noclass0":  s(patch_security=None,patch_other=0,patch_checked_at=now-2*H),
+  "noclass0":  s(patch_security=None,patch_other=0,patch_checked_at=now-2*H,
+                 patch_audit="unsupported"),
+  # Issue #50: MidnightBSD's captured reading, fresh and from a check that
+  # predates the audit field: security null, other 0, the feed down.
+  "legacy0":   s(patch_security=None,patch_other=0,patch_checked_at=now-60,
+                 patch_detail="packages not audited: the MidnightBSD security feed (sec.midnightbsd.org) did not answer; base system not checked"),
+  "failed0":   s(patch_security=None,patch_other=0,patch_checked_at=now-60,patch_audit="failed"),
+  "failed7":   s(patch_security=None,patch_other=7,patch_checked_at=now-60,patch_audit="failed"),
+  "partial":   s(patch_security=1,patch_other=0,patch_checked_at=now-60,patch_audit="partial"),
   # Installed but not running: the package database is clean and the host is
   # still on the old code.
   "reboot":       s(patch_security=0,patch_other=0,patch_reboot=1,patch_checked_at=now-2*H),
@@ -1644,8 +1681,16 @@ PY
   # they send null rather than 0 -- 0 would claim a CVE check found nothing.
   check "unclassifiable platform with updates pending reads as updates" \
         "assert d['noclass']=='updates', d" "$J"
-  check "unclassifiable platform with nothing pending is still ok" \
+  check "a platform the check says has no classification, nothing pending, is ok" \
         "assert d['noclass0']=='ok', d" "$J"
+  # A null count alone does not say "no classification here": it is also
+  # what a failed audit sends, so with nothing to say which, it is not green.
+  check "a fresh null-security, zero-update reading with no audit field is unknown" \
+        "assert d['legacy0']=='unknown', d" "$J"
+  check "a failed audit is unknown, whatever else it counted" \
+        "assert d['failed0']=='unknown' and d['failed7']=='unknown', d" "$J"
+  check "a partial audit that found a base patch still reads security" \
+        "assert d['partial']=='security', d" "$J"
   # A Fedora host finished `dnf update` with a clean database while still
   # booted on the old kernel and old libbluez, both of which had been on its
   # security list. Nothing pending plus a pending reboot is not "up to date".
@@ -1659,6 +1704,83 @@ PY
   # Most platforms have no way to answer. null must not read as "no reboot".
   check "no reboot mechanism (null) leaves an otherwise-clean host ok" \
         "assert d['reboot_null']=='ok', d" "$J"
+fi
+
+if want patch-unknowns; then
+  # The server's real patch_summary output, rendered by the real app.js: the
+  # bugs were in the hand-off between the two.
+  if ! command -v node >/dev/null 2>&1; then
+    echo "patch-unknowns (SKIPPED -- node not installed)"
+  else
+  echo "patch-unknowns (a failed, stale or unaudited check each says which)"
+  snippet() { python3 - "$@" <<'PY'
+import sys,json,time,subprocess,os,tempfile
+root=sys.argv[1]; sys.path.insert(0,f"{root}/server")
+import app, db
+app.CFG={"patch_stale_hours":48}
+now=time.time(); H=3600
+app.CONN=db.connect(os.path.join(tempfile.mkdtemp(),"t.db"))
+db._set_patch_pending(app.CONN,"dfly","zstd-1.5.7_2, openssl-3.5.9,1")
+def s(**kw):
+    # An older boot than every check here, so none of them predates it.
+    row={"host":"dfly","ts":now,"uptime_seconds":30*86400,
+         "patch_security":None,"patch_other":None,"patch_checked_at":None,
+         "patch_source":None,"patch_detail":None,"patch_reboot":None}
+    row.update(kw)
+    return app.patch_summary(row,now)
+cases={
+  # Issue #54: checked a minute ago, both counts null, audit unavailable.
+  "fresh_fail": s(patch_checked_at=now-60,patch_detail="audit unavailable",patch_audit="failed"),
+  # Issue #50: MidnightBSD's captured values, replayed fresh.
+  "midnight":   s(patch_security=None,patch_other=0,patch_checked_at=now-60,
+                  patch_detail="packages not audited: the MidnightBSD security feed (sec.midnightbsd.org) did not answer; base system not checked"),
+  # Issue #47: DragonFly, eight days stale with two security findings.
+  "stale_sec":  s(patch_security=2,patch_other=0,patch_checked_at=now-687054,
+                  patch_source="pkg-audit"),
+  "stale_zero": s(patch_security=0,patch_other=0,patch_checked_at=now-72*H),
+  "never":      s(),
+  "unsupported":s(patch_security=None,patch_other=0,patch_checked_at=now-60,patch_audit="unsupported"),
+}
+js=r"""
+var r=require(process.argv[1]+'/tests/js/render.js'), c=r.ctx, cs=JSON.parse(process.argv[2]), o={};
+for (var k in cs) o[k]={text:c.patchText(cs[k]), title:c.patchTitle(cs[k]),
+                        css:c.patchStyle(cs[k]).css, summary:cs[k]};
+console.log(JSON.stringify(o));
+"""
+out=subprocess.run(["node","-e",js,root,json.dumps(cases)],capture_output=True,text=True)
+o=json.loads(out.stdout) if out.stdout else {"err":out.stderr}
+# A failed audit named nothing because it looked at nothing; it must not be
+# taken as the new pending list, wiping the findings and their acks.
+db._set_patch_pending(app.CONN,"h2","curl-8.1")
+db.insert_sample(app.CONN,{"host":"h2","ts":int(now),"patches":{"security":None,"other":0,
+                 "checked_at":int(now),"audit":"failed","packages":""}})
+kept_failed=db.patch_pending(app.CONN,"h2")
+db.insert_sample(app.CONN,{"host":"h2","ts":int(now)+1,"patches":{"security":0,"other":0,
+                 "checked_at":int(now)+1,"audit":"ok","packages":""}})
+o["ingest"]={"kept_failed":kept_failed,"after_ok":db.patch_pending(app.CONN,"h2")}
+print(json.dumps(o))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "a fresh failed audit says audit failed, not check stale" \
+        "x=d['fresh_fail']; assert x['text']=='audit failed' and x['summary']['freshness']=='current' and x['summary']['unknown_reason']=='audit_failed', x" "$J"
+  check "and its tooltip does not call it a platform without classification" \
+        "x=d['fresh_fail']['title']; assert 'not a clean result' in x and 'on this platform' not in x, x" "$J"
+  check "MidnightBSD's failed feed is not green up to date" \
+        "x=d['midnight']; assert x['summary']['status']=='unknown' and x['text']!='up to date' and x['css']!='var(--st-ok)', x" "$J"
+  check "a stale scan keeps its dated last-known findings, structured" \
+        "lk=d['stale_sec']['summary']['last_known']; assert lk['security']==2 and sorted(lk['packages'])==['openssl-3.5.9,1','zstd-1.5.7_2'] and lk['checked_at'], lk" "$J"
+  check "but they are not current, not ackable entries" \
+        "x=d['stale_sec']['summary']; assert x['status']=='unknown' and x['entries']==[] and x['freshness']=='stale', x" "$J"
+  check "the badge says stale, and what the last scan found" \
+        "x=d['stale_sec']; assert x['text']=='check stale · last 2 security' and 'last scan' in x['title'] and 'not cleared' in x['title'], x" "$J"
+  check "a stale clean scan is just stale" \
+        "assert d['stale_zero']['text']=='check stale', d['stale_zero']" "$J"
+  check "a failed audit leaves the pending list alone; a clean one clears it" \
+        "x=d['ingest']; assert x['kept_failed']==['curl-8.1'] and x['after_ok']==[], x" "$J"
+  check "never checked and declared-unsupported each read as themselves" \
+        "assert d['never']['text']=='not checked' and d['unsupported']['text']=='up to date' and 'on this platform' in d['unsupported']['title'], d" "$J"
+  fi
 fi
 
 if want patches-statefile; then

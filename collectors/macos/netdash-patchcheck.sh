@@ -257,7 +257,10 @@ fi
 # macOS installs its updates at reboot rather than leaving a booted system
 # running stale code, so there is no equivalent state to report. Emitted as
 # null for a consistent payload shape.
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":null,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s"}' \
+#
+# audit is always ok here: every path that could not read softwareupdate's
+# answer has already exited above, so a count that reaches this line is one.
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":null,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"ok"}' \
   "$SEC" "$OTH" "$CHECKED" "$SRC" "$DET" "$SECPKGS")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi

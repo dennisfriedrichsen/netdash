@@ -453,6 +453,7 @@ def _patches(cfg):
         "source": "truenas-update",
         "detail": ("%s available" % version).strip() if status == "AVAILABLE"
                   else "no per-package security classification on CORE",
+        "audit": "unsupported",
     }
     cache.update(ts=now, value=value)
     return value

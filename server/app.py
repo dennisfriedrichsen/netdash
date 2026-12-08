@@ -705,8 +705,23 @@ def patch_summary(sample, now):
              or age > CFG["patch_stale_hours"] * 3600)
     predates_boot = before_boot and not stale
 
-    if stale or predates_boot:
-        status = "unknown"
+    # Three things a patch reading carries, kept apart because collapsing them
+    # is how a failed audit came to read green (issues #50, #54):
+    #   freshness  is the reading current: never / stale / predates_boot / current
+    #   audit      did the security audit run: ok / partial / failed /
+    #              unsupported, from the check itself -- or None from a check
+    #              older than the field, which cannot tell a failed audit from
+    #              a platform with none, so is not taken to be either
+    #   status     the verdict, which needs a current reading and an audit
+    freshness = ("never" if checked is None else "stale" if stale
+                 else "predates_boot" if predates_boot else "current")
+    audit = sample.get("patch_audit")
+    if audit is None and sec is not None:
+        audit = "ok"
+
+    unknown_reason = None
+    if freshness != "current":
+        status, unknown_reason = "unknown", freshness
     elif sec:
         status = "security"
     elif reboot:
@@ -715,11 +730,21 @@ def patch_summary(sample, now):
         # while still booted on the old kernel and the old libbluez, both of
         # which had been on its security list. Green here would be a lie.
         status = "reboot"
+    elif audit == "failed":
+        # Ran, and could not audit. Whatever it counted besides, this is not
+        # an answer to "is anything vulnerable", and nothing about it may
+        # read as one -- not green, and not an amber update count either.
+        status, unknown_reason = "unknown", "audit_failed"
     elif oth:
         status = "updates"
     elif sec is None and oth is None:
-        # The check ran but the platform could classify nothing at all.
-        status = "unknown"
+        # The check ran but could count nothing at all.
+        status, unknown_reason = "unknown", "uncounted"
+    elif sec is None and audit != "unsupported":
+        # Nothing pending, but nobody said whether anything was audited: an
+        # older check that cannot tell a failed audit from a platform that
+        # has none. Zero ordinary updates is not a security all-clear.
+        status, unknown_reason = "unknown", "unaudited"
     else:
         status = "ok"
 
@@ -738,6 +763,16 @@ def patch_summary(sample, now):
     # anyone can review. See the note on patch_pending.
     named = (db.patch_pending(CONN, sample["host"])
              if CONN is not None and sample.get("host") else [])
+    # What the last reading found, kept when it is no longer current rather
+    # than thrown away with the verdict: "the scan went stale, and when last
+    # seen it found 2 security issues in zstd and openssl" is the useful
+    # thing to say. Dated, never acknowledgeable, never presented as current
+    # (issue #47).
+    last_known = None
+    if freshness in ("stale", "predates_boot") and (sec is not None or oth is not None):
+        last_known = {"security": sec, "other": oth, "checked_at": checked,
+                      "age_seconds": age, "audit": audit,
+                      "packages": list(named)}
     # Only a live security state is acknowledgeable. The names are still read
     # for a stale check, because "what was pending when we last heard" is the
     # useful thing to show on a card that has gone unknown -- it just is not
@@ -782,6 +817,12 @@ def patch_summary(sample, now):
         # nobody has looked at in a fortnight. False once the check is stale
         # on the clock anyway: that is the reason worth giving.
         "predates_boot": predates_boot,
+        "freshness": freshness,
+        "audit": audit,
+        # Why status is unknown: never / stale / predates_boot (freshness), or
+        # audit_failed / unaudited / uncounted on a current reading.
+        "unknown_reason": unknown_reason,
+        "last_known": last_known,
         "source": sample.get("patch_source"),
         "detail": sample.get("patch_detail"),
         # The names the check reported, for the card's one-line summary. Built

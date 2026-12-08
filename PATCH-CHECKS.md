@@ -879,7 +879,8 @@ simply omit it and read as *unknown*.
   "checked_at": 1788300000,
   "source":     "apt",
   "detail":     "",
-  "packages":   "openssl-provider-legacy, libssl3t64, openssl"
+  "packages":   "openssl-provider-legacy, libssl3t64, openssl",
+  "audit":      "ok"
 }
 ```
 
@@ -888,6 +889,34 @@ Arch without `arch-audit`, openSUSE Tumbleweed, TrueNAS. Zero would claim the
 host was checked for security updates and found clean; null says nobody looked.
 The two render differently, and `tests/run.sh patches-stale` pins the
 distinction.
+
+**`audit` says whether the security audit ran**, separately from the count,
+because null alone cannot tell "this platform has no classification" from
+"the audit failed this time":
+
+| `audit` | meaning | `security` |
+|---|---|---|
+| `ok` | the audit ran; the count is its answer, zero included | a number |
+| `failed` | it did not run or could not be read (pkg audit exiting 70, an unreachable MidnightBSD feed, a failed `dnf check-update --security`) | null |
+| `partial` | the package audit failed but a base-system patch was found anyway; the count is a floor | a number |
+| `unsupported` | the platform publishes no classification (Alpine, Tumbleweed, IPS, TrueNAS CORE) | null |
+
+A failed audit is never a zero and never green: the BSD check used to swallow
+`pkg audit`'s exit status, count zero vulnerable headers and publish
+`security: 0`. Exit status is now read on every backend, and a failed audit
+reads *audit failed* on the card. It also leaves the last-known package list
+and its acknowledgements alone, since it named nothing because it looked at
+nothing. A check older than this field sends no `audit`; the server then
+reads a numeric count as `ok`, and a null count with nothing else pending as
+*security unaudited* rather than *up to date*.
+
+The server reports the three things a reading carries apart, so none of them
+has to be inferred from another: `freshness` (`never`, `stale`,
+`predates_boot`, `current`), `audit`, and the verdict `status`, with
+`unknown_reason` saying which made it unknown. A reading that is no longer
+current keeps what it found as `last_known` (counts, package names, when) —
+the card reads *check stale · last 2 security* — but those are history: not
+acknowledgeable, not current, and not cleared either.
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know

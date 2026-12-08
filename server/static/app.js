@@ -169,14 +169,38 @@ function patchText(p) {
     return n + ' update' + (n === 1 ? '' : 's');
   }
   if (p.status === 'ok') return 'up to date';
-  /* Three very different unknowns, and the difference is the whole point: one
-     host has never been checked, one was checked so long ago that the answer
-     is no longer worth believing, and one was checked before it last rebooted
-     -- which is the common case of patching a box, and the one where the old
-     answer is not merely old but describes a machine that is gone. None of
+  /* Very different unknowns, and the difference is the whole point: one host
+     has never been checked, one was checked so long ago that the answer is no
+     longer worth believing, one was checked before it last rebooted -- the
+     common case of patching a box, where the old answer describes a machine
+     that is gone -- and one was checked a minute ago and could not audit.
+     Read off the server's reason, never inferred from a timestamp being
+     there: a fresh failed audit once read "check stale" (issue #54). None of
      them is "up to date". */
-  if (p.predates_boot) return 'checked before reboot';
-  return p.checked_at ? 'check stale' : 'not checked';
+  var r = p.unknown_reason ||
+    (p.predates_boot ? 'predates_boot' : p.checked_at ? 'stale' : 'never');
+  var lk = p.last_known;
+  /* A reading that is no longer current still says what it last found, as
+     history: "stale · last 2 security", never "2 security". */
+  var last = lk && lk.security ? ' · last ' + lk.security + ' security' : '';
+  if (r === 'predates_boot') return 'checked before reboot' + last;
+  if (r === 'stale') return 'check stale' + last;
+  if (r === 'audit_failed') return 'audit failed';
+  if (r === 'unaudited') return 'security unaudited';
+  if (r === 'uncounted') return 'nothing counted';
+  return 'not checked';
+}
+
+/* What the security audit covered, for the tooltip. Only "unsupported" is a
+   platform without a classification; a null count alone never says so. */
+function auditText(p) {
+  switch (p.audit) {
+    case 'unsupported': return 'no security classification on this platform';
+    case 'failed':      return 'security audit did not run this time — not a clean result';
+    case 'partial':     return 'package audit failed; the count is base-system patches only';
+    case 'ok':          return null;
+    default:            return 'whether security was audited is not reported (older patch check)';
+  }
 }
 
 function patchTitle(p) {
@@ -184,13 +208,26 @@ function patchTitle(p) {
     return 'No patch check has run on this host yet — run netdash-patchcheck.';
   }
   var bits = [];
-  bits.push(p.security === null || p.security === undefined
-    ? 'no security classification available on this platform'
-    : p.security + ' security');
-  if (p.other !== null && p.other !== undefined) bits.push(p.other + ' other');
+  var lk = p.last_known;
+  if (lk) {
+    /* Dated and in the past tense: old findings are not proof those packages
+       are still vulnerable, nor that they were fixed. */
+    bits.push('scan ' + (p.freshness === 'predates_boot' ? 'predates the last boot'
+                                                        : 'stale') +
+              ' — last scan, ' + fmtAge(lk.age_seconds) + ', found ' +
+              (lk.security === null || lk.security === undefined
+                ? 'no security count' : lk.security + ' security') +
+              (lk.packages && lk.packages.length ? ' (' + lk.packages.join(', ') + ')' : '') +
+              '; not current, and not cleared');
+  } else if (p.security !== null && p.security !== undefined) {
+    bits.push(p.security + ' security');
+  }
+  var at = auditText(p);
+  if (at) bits.push(at);
+  if (p.other !== null && p.other !== undefined && !lk) bits.push(p.other + ' other');
   /* Worth saying even when something else is already pending: updates that are
      installed but not running are invisible to the package database. */
-  if (p.packages) bits.push(p.packages);
+  if (p.packages && !lk) bits.push(p.packages);
   if (p.reboot_required) bits.push('reboot required for installed updates');
   bits.push('checked ' + fmtAge(p.age_seconds));
   if (p.predates_boot) {
