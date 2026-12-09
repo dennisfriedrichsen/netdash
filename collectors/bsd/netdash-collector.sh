@@ -93,6 +93,44 @@ MEM_USED=null
 # FreeBSD box without ZFS -- and querying one must yield "" rather than death.
 sysctl_n() { sysctl -n "$1" 2>/dev/null || true; }
 
+# OpenBSD's buffer cache size in bytes, or "" when it cannot be known.
+#
+# The kernel counts it in bcstats.numbufpages, behind the vfs.generic.bcachestat
+# sysctl -- but that node is a struct, and sysctl(8) cannot read it: OpenBSD
+# 7.9 answers "second level name generic in vfs.generic.bcachestat is invalid"
+# and still exits 0. top(1) is the one unprivileged base tool that reads it,
+# as "Cache:" on its Memory line. `-b -d 1 0` is one batch display with no
+# process list: no sleep, no terminal, a handful of lines. Values are KiB,
+# printed as NK below 10000K, then as whole MiB (NM) and whole GiB (NG),
+# rounded to nearest -- so the figure is good to half a MiB below ~9.8 GiB of
+# cache, and to half a GiB above.
+#
+# Unknown, rather than zero, when top is missing, exits non-zero, prints no
+# single well-formed Memory line, or warns on stderr: top zeroes the counters
+# when its sysctl fails and still prints "Cache: 0K", so a warning is the only
+# thing telling that 0K from a real one. A clean "Cache: 0K" is zero.
+#
+# The pagedaemon only shrinks the cache down to a floor of about 5% of RAM
+# (buflowpages, which nothing exports), so on a host whose cache sits at that
+# floor, up to that much of what is subtracted here will not be given back.
+# The ARC and NetBSD's file pages are subtracted whole despite their own floors
+# (arc_min, vm.filemin); this keeps OpenBSD meaning the same thing.
+openbsd_bufcache() {
+  _top=$(top -b -d 1 0 2>&1) || return 0
+  printf '%s\n' "$_top" | awk '
+    /^top:/ { bad=1 }
+    $1=="Memory:" {
+      n++
+      for (i=2; i<NF; i++) if ($i=="Cache:") { v=$(i+1); c++ }
+    }
+    END {
+      if (bad || n!=1 || c!=1 || v !~ /^[0-9]+[KMG]$/) exit
+      u=substr(v, length(v)); k=substr(v, 1, length(v)-1)+0
+      if (u=="M") k*=1024; else if (u=="G") k*=1048576
+      printf "%.0f\n", k*1024
+    }'
+}
+
 case "$OSNAME" in
 # MidnightBSD keeps up with FreeBSD closely enough to share every sysctl read
 # here, laundry queue and ARC included. Verified on MidnightBSD 4.0.
@@ -148,22 +186,49 @@ OpenBSD|NetBSD)
   # whenever the pagedaemon happened to have drained the inactive queue. NetBSD
   # reports the whole cache as "cached file pages", so subtract that in place
   # of inactive -- not as well as it: the inactive pages overlap the file
-  # pages, and subtracting both would count part of the cache twice. OpenBSD
-  # has no such counter and keeps free + inactive (issue #4).
+  # pages, and subtracting both would count part of the cache twice (issue #4).
+  #
+  # OpenBSD has no file-pages counter. Its cache is the buffer cache, which
+  # takes pages off the free list and wires them by hand (wire_count = 1,
+  # bypassing uvm_pagewire), so they are on no page queue: not free, not
+  # inactive, not even "pages wired". Free + inactive therefore never counted
+  # any of it, and it is subtracted on top of them, once (issue #6). See
+  # openbsd_bufcache above for where the figure comes from.
   MEM_TOTAL=$(sysctl_n hw.physmem64); [ -n "$MEM_TOTAL" ] || MEM_TOTAL=$(sysctl_n hw.physmem)
   eval "$(vmstat -s 2>/dev/null | awk '
+    function opt(seen, v) { return seen ? sprintf("%.0f", v) : "" }
     $2=="bytes" && $3=="per" && $4=="page"  { ps=$1 }
     $2=="pages" && $3=="free"     && NF==3  { free=$1 }
     $2=="pages" && $3=="inactive" && NF==3  { inact=$1 }
+    $2=="pages" && $3=="managed"  && NF==3  { mgd=$1;  hasmgd=1 }
+    $2=="pages" && $3=="active"   && NF==3  { act=$1;  hasact=1 }
+    $2=="pages" && $3=="wired"    && NF==3  { wired=$1; haswired=1 }
     $2=="cached" && $3=="file" && $4=="pages" && NF==4 { file=$1; hasfile=1 }
-    END { printf "VM_PS=%.0f\nVM_FREE=%.0f\nVM_INACT=%.0f\nVM_FILE=%s\n", ps, free, inact, (hasfile ? sprintf("%.0f", file) : "") }')"
+    END { printf "VM_PS=%.0f\nVM_FREE=%.0f\nVM_INACT=%.0f\nVM_FILE=%s\n", ps, free, inact, opt(hasfile, file)
+          printf "VM_MANAGED=%s\nVM_ACT=%s\nVM_WIRED=%s\n", opt(hasmgd, mgd), opt(hasact, act), opt(haswired, wired) }')"
   VM_PS=${VM_PS:-0}; VM_FREE=${VM_FREE:-0}; VM_INACT=${VM_INACT:-0}
   VM_RECLAIM=${VM_FILE:-$VM_INACT}
+  # Bytes of buffer cache, or "" when unknown -- including when vmstat lacks the
+  # counters that bound it (see the cap below). Unknown is not zero: it leaves
+  # the pre-#6 figure, which overstates used by the cache but is never low.
+  BUFCACHE=""
+  if [ "$OSNAME" = OpenBSD ] && [ -n "$VM_MANAGED" ] && [ -n "$VM_ACT" ] && [ -n "$VM_WIRED" ]; then
+    BUFCACHE=$(openbsd_bufcache)
+  fi
   if [ -n "$MEM_TOTAL" ] && [ "$VM_PS" -gt 0 ] && [ "$VM_FREE" -gt 0 ]; then
     # Same shape as the FreeBSD formula: physical total minus what the system
     # can reclaim, so every host means the same thing.
-    MEM_USED=$(awk -v t="$MEM_TOTAL" -v ps="$VM_PS" -v f="$VM_FREE" -v r="$VM_RECLAIM" 'BEGIN{
-      u = t - (f+r)*ps; if (u<0) u=0; printf "%.0f", u }')
+    #
+    # top and vmstat are two snapshots, and top rounds to the nearest MiB, so
+    # the cache can come out larger than the managed pages that are on no
+    # queue -- the only place it can live. It is capped there: that keeps the
+    # active and wired pages (and the kernel's unmanaged memory) counted as
+    # used, rather than letting a skewed reading drive used toward zero.
+    MEM_USED=$(awk -v t="$MEM_TOTAL" -v ps="$VM_PS" -v f="$VM_FREE" -v r="$VM_RECLAIM" \
+                   -v b="$BUFCACHE" -v m="${VM_MANAGED:-0}" -v a="${VM_ACT:-0}" -v w="${VM_WIRED:-0}" 'BEGIN{
+      if (b == "") b = 0
+      else { off = (m - f - r - a - w) * ps; if (off < 0) off = 0; if (b > off) b = off }
+      u = t - (f+r)*ps - b; if (u<0) u=0; if (u>t) u=t; printf "%.0f", u }')
   else
     MEM_TOTAL="${MEM_TOTAL:-null}"
   fi

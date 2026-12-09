@@ -13,6 +13,8 @@ numbers are untouched.
 |---|---|---|
 | `openbsd/df-k-l.txt` | OpenBSD 7.9 | `df -l` output; `-T`, `-B1` and `-x` are all rejected there |
 | `openbsd/vmstat-s.txt` | OpenBSD 7.9 | page counters — `sysctl vm.uvmexp` is refused, answering "use vmstat" |
+| `openbsd/vmstat-s-bufcache.txt` | OpenBSD 7.9 GENERIC#30 amd64 (openbsd7dot9), 2026-12-09 | the full `vmstat -s`, one session with `top-b-d1-0.txt`: 33252 managed pages on no queue, which the 88M buffer cache must fit inside |
+| `openbsd/top-b-d1-0.txt` | OpenBSD 7.9 GENERIC#30 amd64 (openbsd7dot9), 2026-12-09 | `top -b -d 1 0`: four header lines, `Cache: 88M` (KiB shown as K/M/G), two trailing blank lines; `Free: 222M` matches the vmstat capture's 56857 free pages |
 | `openbsd/cp_time.txt` | OpenBSD 7.9 | six fields, comma-separated |
 | `openbsd/pkg_add-un-none.txt` | OpenBSD 7.9 | the quirks signature line pkg_add always prints — not an update |
 | `openbsd/pkg_add-un-quirks-same.txt` | OpenBSD 8.0 | signature plus `quirks-7.227->7.227: ok` — quirks at the version it has, not an update |
@@ -95,6 +97,17 @@ headers and the summary line the parse actually depends on.
 `slackware64-15.0/ChangeLog.txt`, cut at entry boundaries, newest first as
 upstream writes it. The upgrade-all capture is from a 15.0 host that had never
 been patched, which is why it pends nearly every package in `patches/`.
+
+`openbsd/vmstat-s-bufcache.txt` and `openbsd/top-b-d1-0.txt` came from one
+shell command on openbsd7dot9 (hw.physmem=497573888, kern.bufcachepercent=20),
+which also showed that `sysctl vfs.generic.bcachestat` is refused — *"second
+level name generic in vfs.generic.bcachestat is invalid"* — with exit status 0.
+The `openbsd-bufcache` cases in `tests/run.sh` vary only top's `Cache:` field,
+or its exit status, stderr or whole output, through `MOCK_TOP_TEXT`,
+`MOCK_TOP_RC` and `MOCK_TOP_ERR`. Those displays are synthetic and live in the
+test script, not here. The older `openbsd/vmstat-s.txt` is a different moment
+with no top capture beside it, so the `openbsd` case runs it without top, which
+is the fallback figure.
 
 `cp_time.txt` holds two lines: two successive reads, so the mock can return a
 delta rather than a single sample.

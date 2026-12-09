@@ -324,7 +324,8 @@ bare epoch rather than the `{ sec = N }` struct; and memory comes from
 answers *"use vmstat or systat"*. Its counters cross-check against `top` — 51501
 free pages is 201 MiB against top's `Free: 201M`. Parse the `vmstat -s` fields
 exactly: a loose `/pages free/` also matches `pages freed by pagedaemon`, a
-lifetime counter, which is a 30% error.
+lifetime counter, which is a 30% error. The buffer cache appears in none of
+those counters; it comes from `top -b -d 1 0` (see below).
 
 **NetBSD** renders the same counters a third way: `kern.cp_time` comes back as
 `user = N, nice = N, ...` key/value pairs, where FreeBSD is space-separated and
@@ -357,13 +358,18 @@ mounted as `serno/<disk>.s1d`, with no `/dev/` in front. The default install
 null-mounts six directories from `/build`, each repeating `/build`'s numbers;
 the `null` type drops them.
 
-**Memory on OpenBSD and NetBSD reads higher than on Linux for a comparable
-workload.** Used is `physmem - (free + inactive)`, so active file cache counts as
-used: the NetBSD test host reports 74.5% while holding 236 MB of file cache that
-would largely be reclaimed under pressure. The counters that would let cache be
-subtracted cleanly overlap the active/inactive pools, so subtracting them would
-double-count. Tune the memory thresholds per host if this matters — the numbers
-are consistent and conservative, not wrong.
+**Cache is not counted as used on OpenBSD or NetBSD, but each needs its own
+counter.** NetBSD keeps file cache on the active queue too, so used is
+`physmem - (free + cached file pages)`; the file pages already include the
+inactive ones, so inactive is not subtracted as well (issue #4). OpenBSD's
+cache is the buffer cache, whose pages sit on no page queue at all, so used is
+`physmem - (free + inactive) - buffer cache` (issue #6). Nothing but `top`
+reports the buffer cache unprivileged — `sysctl(8)` cannot read
+`vfs.generic.bcachestat` — so it is top's `Cache:` figure, good to half a MiB.
+When top is missing, fails, warns or prints something unparseable, the cache is
+unknown and the figure stays at `physmem - (free + inactive)`: high by the
+cache, never low. The kernel keeps a floor of about 5% of RAM of buffer cache
+under pressure, which is still subtracted, as the ARC's `arc_min` is.
 
 ## Collectors — Linux and BSD
 

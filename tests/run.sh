@@ -256,12 +256,74 @@ if want openbsd; then
       NETDASH_MOCK_OS=OpenBSD NETDASH_MOCK_REL=7.9)
   check "cp_time parsed despite 6 comma-separated fields" \
         "assert d['cpu_pct'] is not None and 0 <= d['cpu_pct'] <= 100, d['cpu_pct']" "$J"
+  # No top in this bin: the buffer cache is unknown, so this is the pre-#6
+  # free + inactive figure, kept as the fallback (openbsd-bufcache below).
   check "memory from vmstat -s (sysctl vm.uvmexp is refused)" \
         "assert abs(100*d['mem_used_bytes']/d['mem_total_bytes'] - 37.1) < 0.2, d" "$J"
   check "bare-epoch boottime accepted" \
         "assert 0 < d['uptime_seconds'] < 86400*400, d['uptime_seconds']" "$J"
   check "only /dev/ devices kept (mfs and nfs dropped)" \
         "assert sorted(x['mount'] for x in d['disks'])==['/','/home','/usr'], d['disks']" "$J"
+  rm -rf "$B"
+fi
+
+if want openbsd-bufcache; then
+  echo "openbsd-bufcache (buffer cache from top's Cache:, on no page queue; issue #6)"
+  # vmstat-s-bufcache.txt and top-b-d1-0.txt are one session on openbsd7dot9,
+  # seconds apart. Free + inactive alone read 37.0%; the 88M of buffer cache
+  # is on none of the queues they count, and comes off once.
+  T=497573888; PS=4096
+  PRE=$((T - (56857+19690)*PS))                  # free + inactive only
+  OFFQ=$(((113246-56857-19690-3445-2)*PS))       # managed pages on no queue
+  ob() { run_collector "$B" bsd MOCK_PHYSMEM=$T MOCK_BOOTTIME=1787412753 \
+           NETDASH_MOCK_OS=OpenBSD NETDASH_MOCK_REL=7.9 NETDASH_MOCK_VMSTAT=vmstat-s-bufcache "$@"; }
+  # Synthetic top displays from here on: the captured Memory line, with only
+  # the Cache: field (or the whole output) changed.
+  mem() { printf 'CPU states:  0.1%% user\nMemory: Real: 14M/220M act/tot Free: 222M Cache: %s Swap: 17M/256M\n' "$1"; }
+  B=$(mkbin x uname sysctl df vmstat hostname top)
+  J=$(ob) || J=''
+  check "captured Cache: 88M subtracted once from free + inactive (18.4%, not 37.0%)" \
+        "assert d['mem_used_bytes']==$PRE-88*1048576 and d['mem_total_bytes']==$T, d" "$J"
+  J=$(ob "MOCK_TOP_TEXT=$(mem 0K)") || J=''
+  check "an explicit Cache: 0K subtracts nothing" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  J=$(ob "MOCK_TOP_TEXT=$(mem 9876K)") || J=''
+  check "Cache: in K is KiB" \
+        "assert d['mem_used_bytes']==$PRE-9876*1024, d" "$J"
+  # 1G is more than the 130 MiB on no queue: the reading came out of a later
+  # snapshot, or was rounded up, and cannot all be cache.
+  J=$(ob "MOCK_TOP_TEXT=$(mem 1G)") || J=''
+  check "a cache larger than the off-queue pages is capped there, not taken to zero" \
+        "assert d['mem_used_bytes']==$PRE-$OFFQ, d" "$J"
+  check "...leaving active, wired and unmanaged memory counted as used" \
+        "assert d['mem_used_bytes']==(3445+2)*$PS+($T-113246*$PS), d" "$J"
+  # top zeroes its counters when the sysctl fails, warns, and still prints a
+  # Memory line: that 0K is not a measurement.
+  J=$(ob "MOCK_TOP_TEXT=$(mem 0K)" "MOCK_TOP_ERR=top: sysctl failed: Operation not permitted") || J=''
+  check "a top warning makes the cache unknown: pre-#6 figure, not null or zero" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  J=$(ob MOCK_TOP_RC=1) || J=''
+  check "top exiting non-zero: the captured 88M is not trusted" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  J=$(ob MOCK_TOP_TEXT=) || J=''
+  check "empty top output: unknown, falls back" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  for bad in 88 88MB -5M 1.5G '' lots 88T; do
+    J=$(ob "MOCK_TOP_TEXT=$(mem "$bad")") || J=''
+    check "malformed Cache: '$bad' falls back" \
+          "assert d['mem_used_bytes']==$PRE, d" "$J"
+  done
+  J=$(ob "MOCK_TOP_TEXT=$(mem 88M; mem 1M)") || J=''
+  check "two Memory lines are ambiguous: falls back" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  J=$(ob "MOCK_TOP_TEXT=Memory: Real: 14M/220M act/tot Free: 222M Swap: 17M/256M") || J=''
+  check "a Memory line with no Cache: field falls back" \
+        "assert d['mem_used_bytes']==$PRE, d" "$J"
+  rm -rf "$B"
+  B=$(mkbin x uname sysctl df vmstat hostname)
+  J=$(ob) || J=''
+  check "no top at all: falls back to free + inactive, the collector still reports" \
+        "assert d['mem_used_bytes']==$PRE and d['cpu_pct'] is not None, d" "$J"
   rm -rf "$B"
 fi
 
@@ -284,6 +346,16 @@ if want netbsd; then
   # inactive queue drained); the file cache on the active queue is not "used".
   check "file cache counted as reclaimable, not free + inactive (issue #4)" \
         "assert abs(100*d['mem_used_bytes']/d['mem_total_bytes'] - 46.9) < 0.2, d" "$J"
+  rm -rf "$B"
+  # OpenBSD's buffer-cache probe must not reach NetBSD, where the file pages
+  # already are the cache: a top on PATH changes nothing, to the byte.
+  B=$(mkbin x uname sysctl df vmstat zfs hostname top)
+  J=$(run_collector "$B" bsd \
+      MOCK_PHYSMEM64=534945792 MOCK_PHYSMEM=534945792 MOCK_BOOTTIME=1787497937 \
+      NETDASH_MOCK_OS=NetBSD NETDASH_MOCK_REL=11.0 \
+      "MOCK_TOP_TEXT=Memory: Real: 1M/2M act/tot Free: 3M Cache: 100M Swap: 0K/0K")
+  check "file cache subtracted once, no buffer-cache term (issue #4 unchanged)" \
+        "assert d['mem_used_bytes']==250830848, d" "$J"
   rm -rf "$B"
 fi
 

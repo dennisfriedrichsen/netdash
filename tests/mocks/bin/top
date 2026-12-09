@@ -1,6 +1,17 @@
 #!/bin/sh
 # macOS: `top -l 2 -n 0 -s 1`; the collector reads the SECOND "CPU usage" line.
-cat <<'X'
+# OpenBSD: `top -b -d 1 0`, one batch display, read for its "Cache:" figure.
+# The capture is $F/top-b-d1-0.txt. $MOCK_TOP_TEXT, when set (even empty),
+# replaces it with a synthetic display; $MOCK_TOP_ERR goes to stderr and
+# $MOCK_TOP_RC is the exit status.
+if [ "$1" = "-b" ]; then
+  F="$NETDASH_FIXTURES/${NETDASH_MOCK_FIXDIR:-$(echo "$NETDASH_MOCK_OS" | tr 'A-Z' 'a-z')}"
+  if [ -n "${MOCK_TOP_TEXT+x}" ]; then printf '%s' "$MOCK_TOP_TEXT"
+  else cat "$F/top-b-d1-0.txt"; fi
+  [ -n "${MOCK_TOP_ERR:-}" ] && echo "$MOCK_TOP_ERR" >&2
+  exit "${MOCK_TOP_RC:-0}"
+fi
+cat <<'Y'
 CPU usage: 3.44% user, 6.89% sys, 89.65% idle
 CPU usage: 12.50% user, 7.29% sys, 80.20% idle
-X
+Y

@@ -1,0 +1,37 @@
+       4096 bytes per page
+     113246 pages managed
+      56857 pages free
+       3445 pages active
+      19690 pages inactive
+          0 pages being paged out
+          2 pages wired
+       6765 pages zeroed
+         32 pages reserved for pagedaemon
+         64 pages reserved for kernel
+          0 pages in per-cpu caches
+          0 per-cpu cache hits
+          0 per-cpu cache misses
+      65535 swap pages
+       4388 swap pages in use
+  133748634 page faults
+  134558467 traps
+    7952337 interrupts
+   32788088 cpu context switches
+          0 fpu context switches
+   86222419 software interrupts
+   76272195 syscalls
+     174133 pagein operations
+     715464 forks
+         29 forks where vmspace is shared
+         11 kernel map entries
+   61296095 zeroed page hits
+     788165 zeroed page misses
+        747 number of times the pagedaemon woke up
+        747 number of times the pagedaemon scanned for free pages
+     596234 pages freed by pagedaemon
+    5163476 pages scanned by pagedaemon
+          0 pages reactivated by pagedaemon
+          0 busy pages found by pagedaemon
+   16738172 total name lookups
+            cache hits (87% pos + 6% neg) system 0% per-directory
+            deletions 0%, falsehits 0%, toolong 0%

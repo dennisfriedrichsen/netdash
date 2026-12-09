@@ -1,0 +1,6 @@
+load averages:  0.05,  0.04,  0.00    openbsd7dot9.local 04:09:07
+31 processes: 30 idle, 1 on processor  up 9 days 19:33:12
+CPU states:  0.1% user,  0.0% nice,  0.3% sys,  0.0% spin,  0.0% intr, 99.5% idle
+Memory: Real: 14M/220M act/tot Free: 222M Cache: 88M Swap: 17M/256M
+
+
