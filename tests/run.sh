@@ -2030,6 +2030,80 @@ PY
         "assert d['unsched_stale_text']['scheduled'] is False, d" "$J"
 fi
 
+if want cron-fifo; then
+  echo "cron-fifo (the schedule probe never reads a named pipe, nor leaves a process behind)"
+  # OmniOS keeps cron's control pipe at /etc/cron.d/FIFO. The probe catted
+  # /etc/cron.d/* after root's crontab into grep -q: grep matched the crontab
+  # and left, the subshell went on to open the FIFO, blocked there for ever,
+  # and outlived the collector -- one orphan a minute, 1,303 of them on a 1 GiB
+  # host. Each run here is its own process group under a deadline, so a
+  # blocked producer is caught and killed, and the probe's /etc/ is a fixture
+  # tree: nothing touches the real cron's pipe.
+  snippet() { python3 - "$@" <<'PY'
+import re,sys,json,os,shutil,signal,subprocess,tempfile,time
+root=sys.argv[1]
+shells=[shutil.which(s) for s in ("sh","bash","ksh93","ksh") if shutil.which(s)]
+def run(col, sh, tab="", uid="0", crond=None, crontab=None):
+    src=open(f"{root}/collectors/{col}/netdash-collector.sh").read()
+    d=tempfile.mkdtemp()
+    fn=re.search(r"(patch_schedule\(\) \{.*?\n\})", src, re.S).group(1).replace("/etc/", f"{d}/etc/")
+    os.makedirs(f"{d}/etc/cron.d"); os.makedirs(f"{d}/bin")
+    os.mkfifo(f"{d}/etc/cron.d/FIFO"); os.mkdir(f"{d}/etc/cron.d/subdir")
+    for name,body in (crond or {}).items(): open(f"{d}/etc/cron.d/{name}","w").write(body)
+    if crontab is not None: open(f"{d}/etc/crontab","w").write(crontab)
+    open(f"{d}/bin/crontab","w").write("#!/bin/sh\nprintf '%s' \"$TAB\"\n")
+    open(f"{d}/bin/id","w").write("#!/bin/sh\necho $UID_MOCK\n")
+    os.chmod(f"{d}/bin/crontab",0o755); os.chmod(f"{d}/bin/id",0o755)
+    res={"escapes": "/etc/" in fn.replace(f"{d}/etc/","")}
+    out=open(f"{d}/out","w+")
+    p=subprocess.Popen([sh,"-c","set -eu\n"+fn+"\npatch_schedule"], stdin=subprocess.DEVNULL,
+        stdout=out, stderr=subprocess.DEVNULL, start_new_session=True,
+        env={"PATH":f"{d}/bin:/usr/bin:/bin","TAB":tab,"UID_MOCK":uid})
+    try:
+        try: p.wait(timeout=5); res["hung"]=False
+        except subprocess.TimeoutExpired: res["hung"]=True
+        time.sleep(0.2)
+        try: os.killpg(p.pid,0); res["leftover"]=True
+        except ProcessLookupError: res["leftover"]=False
+    finally:
+        try: os.killpg(p.pid,signal.SIGKILL)
+        except ProcessLookupError: pass
+        p.wait()
+    out.seek(0); res["out"]=out.read().strip(); out.close()
+    shutil.rmtree(d)
+    return res
+ROOTTAB="17 3 * * * /usr/local/bin/netdash-patchcheck >/dev/null 2>&1\n"
+DROPIN="17 3 * * * root /usr/local/bin/netdash-patchcheck >/dev/null 2>&1\n"
+r={}
+for col in ("linux","bsd","illumos"):
+    for sh in shells:
+        k=f"{col}/{os.path.basename(sh)}"
+        r[k]={"root": run(col,sh,tab=ROOTTAB),
+              "none": run(col,sh),
+              "user": run(col,sh,uid="1001"),
+              "dropin": run(col,sh,crond={"netdash":DROPIN}),
+              "etc_crontab": run(col,sh,crontab=DROPIN)}
+print(json.dumps({"shells":shells,"r":r}))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "the probe's cron paths all point into the fixture tree" \
+        "assert not any(c['escapes'] for v in d['r'].values() for c in v.values()), d" "$J"
+  check "a matching root crontab beside a FIFO: the probe returns, and nothing is left blocked" \
+        "bad={k:v['root'] for k,v in d['r'].items() if v['root']['hung'] or v['root']['leftover']}; assert not bad, bad" "$J"
+  check "and still says true, false as root, null as anyone else" \
+        "bad={k:(v['root']['out'],v['none']['out'],v['user']['out']) for k,v in d['r'].items() if (v['root']['out'],v['none']['out'],v['user']['out'])!=('true','false','null')}; assert not bad, bad" "$J"
+  check "no case leaves a process behind" \
+        "bad=[(k,c) for k,v in d['r'].items() for c,x in v.items() if x['hung'] or x['leftover']]; assert not bad, bad" "$J"
+  # Linux and the BSDs schedule from regular files in /etc/cron.d and
+  # /etc/crontab as well as root's crontab. illumos cron reads neither: its
+  # /etc/cron.d is cron's own control directory, so only root's crontab counts.
+  check "Linux and the BSDs still see a schedule in a regular /etc/cron.d file or /etc/crontab" \
+        "bad={k:(v['dropin']['out'],v['etc_crontab']['out']) for k,v in d['r'].items() if not k.startswith('illumos/') and (v['dropin']['out'],v['etc_crontab']['out'])!=('true','true')}; assert not bad, bad" "$J"
+  check "illumos counts root's crontab only" \
+        "bad={k:(v['dropin']['out'],v['etc_crontab']['out']) for k,v in d['r'].items() if k.startswith('illumos/') and (v['dropin']['out'],v['etc_crontab']['out'])!=('false','false')}; assert not bad, bad" "$J"
+fi
+
 if want eol; then
   echo "eol (real fleet OS strings map to real release cycles)"
   snippet() { python3 - "$@" <<'PY'

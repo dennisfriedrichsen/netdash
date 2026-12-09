@@ -297,10 +297,14 @@ patch_schedule() {
      systemctl is-enabled netdash-patchcheck.timer >/dev/null 2>&1; then
     echo true; return
   fi
-  if { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } \
-       | grep -q '^[[:space:]]*[^#[:space:]].*netdash-patchcheck'; then
-    echo true; return
-  fi
+  # Regular files only: a FIFO there blocks whoever opens it. And grep -c, not
+  # -q, so grep reads to the end -- leaving early once the crontab matched
+  # left the cat behind it writing to nobody, or, at a FIFO, waiting for ever.
+  n=$( { crontab -l 2>/dev/null
+         for f in /etc/crontab /etc/cron.d/*; do
+           if [ -f "$f" ]; then cat "$f" 2>/dev/null; fi
+         done; } | grep -c '^[[:space:]]*[^#[:space:]].*netdash-patchcheck') || n=0
+  if [ "$n" -gt 0 ]; then echo true; return; fi
   # Only root's own crontab is where the installer schedules it, and only
   # root can read it.
   if [ "$(id -u 2>/dev/null)" = 0 ]; then echo false; else echo null; fi

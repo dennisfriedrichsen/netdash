@@ -229,10 +229,13 @@ patch_schedule() {
      systemctl is-enabled netdash-patchcheck.timer >/dev/null 2>&1; then
     echo true; return
   fi
-  if { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } \
-       | grep -q '^[[:space:]]*[^#[:space:]].*netdash-patchcheck'; then
-    echo true; return
-  fi
+  # Root's crontab alone, which is where the installer puts it. illumos cron
+  # reads no /etc/crontab, and /etc/cron.d is its control directory: catting
+  # /etc/cron.d/* opened the cron daemon's FIFO, which blocks, and with grep -q
+  # gone after the crontab matched, the subshell stuck there outlived the
+  # collector -- one a minute, 1,303 of them on a 1 GiB OmniOS host.
+  n=$(crontab -l 2>/dev/null | grep -c '^[[:space:]]*[^#[:space:]].*netdash-patchcheck') || n=0
+  if [ "$n" -gt 0 ]; then echo true; return; fi
   # Only root's own crontab is where the installer schedules it, and only
   # root can read it.
   if [ "$(id -u 2>/dev/null)" = 0 ]; then echo false; else echo null; fi
