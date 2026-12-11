@@ -288,6 +288,18 @@ CREATE TABLE IF NOT EXISTS patch_pending (
 );
 CREATE INDEX IF NOT EXISTS idx_patch_pending ON patch_pending(host, ord);
 
+-- What a host's latest patch check said about its own answer, beyond the
+-- counts: which package and index state it was taken against and whether that
+-- has changed since, when each input it read was last confirmed current, the
+-- solver's view beside the catalogue's, and what a staged base update holds.
+-- One JSON object per host, rewritten only when it changes -- the same rate
+-- argument as patch_pending: it moves daily, samples arrive twice a minute.
+-- A check older than these fields leaves it {}, which reads as "not reported",
+-- never as "validated". See PATCH_META_KEYS.
+CREATE TABLE IF NOT EXISTS patch_meta (
+    host  TEXT PRIMARY KEY,
+    meta  TEXT NOT NULL
+);
 -- A silenced end-of-life warning, one per host. Narrow in the same way and
 -- for the same reason as patch_acks, but the state it pins down is different:
 -- the phase, the release, and the date.
@@ -542,6 +554,83 @@ def _set_patch_pending(conn, host, packages):
     )
 
 
+# The optional fields a patch check may add to its state file, and the type
+# each must have to be kept. Anything else is dropped rather than stored: the
+# payload is assembled by printf on the host, and one malformed field must not
+# become a claim. Strings are capped, as names lists can run long.
+PATCH_META_KEYS = {
+    # When the assessment itself ran, apart from checked_at -- which is when
+    # its metadata was last known current, and may be older.
+    "assessed_at": int,
+    # Did the package database or the indexes the answer was computed from
+    # change since? Set by the collector, which re-reads the fingerprints the
+    # check recorded: "" unchanged, else "installed", "index" or both.
+    "basis_changed": str,
+    # Per input: the outcome of this run's refresh (ok / failed / off / none)
+    # and the last time a refresh was confirmed to succeed, carried forward
+    # while the input is unchanged. A file's mtime is never put here.
+    "index_refresh": str,
+    "index_refreshed_at": int,
+    "feed_refresh": str,
+    "feed_refreshed_at": int,
+    # What `other` counts: "catalog" (installed older than the repository's
+    # version, installability not assessed) or "solver" (what an upgrade would
+    # actually do). Absent from a check older than the field.
+    "other_basis": str,
+    # A dry-run solver beside the catalogue count (pkg upgrade -n).
+    "solver_status": str,
+    "solver_upgrades": int,
+    "held_back": str,
+    # pkgin's plan apart from its upgrades: same-version refreshes.
+    "refreshes": int,
+    "refresh_names": str,
+    "upgrade_names": str,
+    "plan_installs": int,
+    "plan_removals": int,
+    # A staged freebsd-update, by what its index touches.
+    "staged_status": str,
+    "staged_paths": int,
+    "staged_src": int,
+    "staged_config": int,
+    "staged_runtime": int,
+}
+_META_STR_CAP = 4096
+
+
+def patch_meta_of(p):
+    """The recognised optional fields of a patches payload, type-checked."""
+    out = {}
+    for k, t in PATCH_META_KEYS.items():
+        v = p.get(k)
+        if t is int:
+            # bool is an int to Python; a true/false here is malformed.
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                out[k] = v
+        elif isinstance(v, str):
+            out[k] = v[:_META_STR_CAP]
+    return out
+
+
+def _set_patch_meta(conn, host, meta):
+    """Replace the host's patch metadata, only when it differs. Caller holds _DB."""
+    text = json.dumps(meta, sort_keys=True)
+    row = conn.execute("SELECT meta FROM patch_meta WHERE host=?", (host,)).fetchone()
+    if row and row["meta"] == text:
+        return
+    conn.execute("INSERT OR REPLACE INTO patch_meta (host, meta) VALUES (?,?)", (host, text))
+
+
+def patch_meta(conn, host):
+    """The latest check's metadata for this host: {} when none was reported."""
+    with _DB:
+        row = conn.execute("SELECT meta FROM patch_meta WHERE host=?", (host,)).fetchone()
+    try:
+        m = json.loads(row["meta"]) if row else {}
+    except ValueError:
+        m = {}
+    return m if isinstance(m, dict) else {}
+
+
 def patch_pending(conn, host):
     """The security packages this host's latest check named, in report order."""
     with _DB:
@@ -767,8 +856,16 @@ def insert_sample(conn, payload, source="push", peer=None):
         # Nor may an audit that failed: it named nothing because it looked at
         # nothing, and taking its empty list as the answer would clear the
         # last-known findings and every ack on them (issue #47, #50).
-        if p.get("checked_at") is not None and p.get("audit") != "failed":
+        #
+        # Nor one the collector found invalidated: its names are the old
+        # assessment's, read again, and a package change since is exactly what
+        # makes them unreliable -- they are kept as they were, not re-asserted.
+        meta = patch_meta_of(p)
+        if (p.get("checked_at") is not None and p.get("audit") != "failed"
+                and not meta.get("basis_changed")):
             _set_patch_pending(conn, payload["host"], p.get("packages"))
+        if p.get("checked_at") is not None:
+            _set_patch_meta(conn, payload["host"], meta)
         for d in payload.get("disks") or []:
             conn.execute(
                 "INSERT INTO disks (sample_id, mount, used_bytes, total_bytes) VALUES (?,?,?,?)",
@@ -1578,7 +1675,7 @@ def forget_host(conn, host):
                 "DELETE FROM %s WHERE sample_id IN "
                 "(SELECT id FROM samples WHERE host=?)" % t, (host,))
         for t in ("samples", "rollups", "disk_rollups", "patch_acks",
-                  "patch_pending", "eol_acks", "guests", "storage", "hosts"):
+                  "patch_pending", "patch_meta", "eol_acks", "guests", "storage", "hosts"):
             conn.execute("DELETE FROM %s WHERE host=?" % t, (host,))
         conn.commit()
     return bool(known)

@@ -259,6 +259,23 @@ esac
 # BSD stat(1), not GNU: -f %m, not -c %Y.
 mtime() { [ -e "$1" ] && stat -f %m "$1" 2>/dev/null || true; }
 
+# ---- What the answer was computed from ----
+# See the note in the Linux patch check: a fingerprint of the package database
+# and of the indexes the answer was read from, "path=mtime.size", taken after
+# any refresh and before the assessment, which the collector re-reads every
+# minute to tell when the answer stopped describing the host (issue #55).
+fingerprint() {
+  for f in "$@"; do
+    printf '%s=%s\n' "$f" "$(stat -f '%m.%z' "$f" 2>/dev/null || echo -)"
+  done | awk 'NF { printf "%s%s", (n++ ? " " : ""), $0 }'
+}
+INST_PATHS=""; IDX_PATHS=""; B_INST=""; B_IDX=""
+snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(fingerprint $IDX_PATHS); }
+prev_field() {
+  sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" "$STATE" 2>/dev/null | head -1
+}
+EXTRA_JSON=""
+
 # Names of the security-relevant items -- every one of them, uncapped. An
 # acknowledgement in netdash is made against a package by name, so a name that
 # never arrives is a package nobody can review: the old six-name cap with its
@@ -321,6 +338,14 @@ FreeBSD|DragonFly)
     [ -z "$FERR" ] && FETCHED=1
     run pkg update -q >/dev/null
   fi
+  # The catalogues in use, not every file under /var/db/pkg: an old
+  # repo-Avalon.sqlite on dragonflybsd6dot4dot0 was 6,600 hours old and read
+  # by nothing. A traditional host's staged base update is part of what is
+  # installed, so its directory is too.
+  INST_PATHS="/var/db/pkg/local.sqlite /var/db/freebsd-update"
+  IDX_PATHS="/var/db/pkg/vuln.xml"
+  for r in /var/db/pkg/repos/*/db; do [ -e "$r" ] && IDX_PATHS="$IDX_PATHS $r"; done
+  snap_basis
 
   # pkg audit ends with an authoritative summary:
   #   14 problem(s) in 9 package(s) found.
@@ -514,6 +539,10 @@ FreeBSD|DragonFly)
 
 OpenBSD)
   SRC=syspatch
+  # Both checks below ask the mirror every time, so no index on disk
+  # describes the answer -- only what is installed.
+  INST_PATHS="/var/db/pkg /var/syspatch"
+  snap_basis
   # syspatch ships only security and reliability errata, so every patch it
   # lists counts as security. It REQUIRES root -- the source permits only -l
   # and usage unprivileged -- and fetches the patch index from the mirror on
@@ -574,6 +603,9 @@ NetBSD)
   # that will ever populate it, which is why the fetch runs before the audit
   # rather than trusting the system to have done it.
   [ "$REFRESH" = yes ] && run pkg_admin fetch-pkg-vulnerabilities >/dev/null
+  INST_PATHS="/usr/pkg/pkgdb /var/db/pkg"
+  IDX_PATHS="/var/db/pkgin/pkgin.db /usr/pkg/pkgdb/pkg-vulnerabilities /var/db/pkg/pkg-vulnerabilities"
+  snap_basis
 
   # The file's mtime is the freshness signal, as with vuln.xml on FreeBSD, so a
   # failed fetch ages out instead of reporting a stale count as current.
@@ -648,6 +680,9 @@ MidnightBSD)
   # when it cannot; that is the refresh, and the index file dates it otherwise.
   FETCHED=0
   if [ "$REFRESH" = yes ] && mport index >/dev/null 2>&1; then FETCHED=1; fi
+  INST_PATHS="/var/db/mport/master.db"
+  IDX_PATHS="/var/db/mport/index.db"
+  snap_basis
   if [ "$FETCHED" -eq 1 ]; then
     CHECKED=$NOW
   else
@@ -730,12 +765,23 @@ case "$AUDST" in
   failed|partial) DET="packages not audited: $AUDWHY${DET:+; $DET}" ;;
 esac
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s"}' \
-  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}" "$NETDASH_VERSION" "$CHECKER_SHA")
+# Moved while this ran: published with the fingerprints from before, so the
+# collector finds it invalidated at once. See the note in the Linux check.
+if [ -n "$INST_PATHS$IDX_PATHS" ] &&
+   { [ "$(fingerprint $INST_PATHS)" != "$B_INST" ] || [ "$(fingerprint $IDX_PATHS)" != "$B_IDX" ]; }; then
+  echo "netdash-patchcheck: packages or indexes changed during the check; published as already invalidated" >&2
+  DET="${DET:+$DET; }packages changed during the check"
+fi
+
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"%s}' \
+  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}" "$NETDASH_VERSION" "$CHECKER_SHA" \
+  "$NOW" "$B_INST" "$B_IDX" "$EXTRA_JSON")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 
+# This run's own temporary name: the collector can start a check while the
+# daily one is still running.
 mkdir -p "$(dirname "$STATE")"
-printf '%s\n' "$JSON" > "$STATE.tmp"
-mv "$STATE.tmp" "$STATE"
+printf '%s\n' "$JSON" > "$STATE.tmp.$$"
+mv "$STATE.tmp.$$" "$STATE"
 chmod 644 "$STATE"

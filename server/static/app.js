@@ -184,6 +184,9 @@ function patchText(p) {
      history: "stale · last 2 security", never "2 security". */
   var last = lk && lk.security ? ' · last ' + lk.security + ' security' : '';
   if (r === 'predates_boot') return 'checked before reboot' + last;
+  /* Packages or indexes changed after the check: the old answer is history
+     until a new one arrives (issues #55, #56). */
+  if (r === 'invalidated') return 'changed since check' + last;
   /* Stale because nothing runs the check is its own, fixable, cause. */
   if (r === 'stale' && p.checker && p.checker.scheduled === false) {
     return 'check not scheduled' + last;
@@ -220,7 +223,9 @@ function patchTitle(p) {
     /* Dated and in the past tense: old findings are not proof those packages
        are still vulnerable, nor that they were fixed. */
     bits.push('scan ' + (p.freshness === 'predates_boot' ? 'predates the last boot'
-                                                        : 'stale') +
+                         : p.freshness === 'invalidated'
+                           ? 'outdated by ' + invalidatedBy(p) + ' changed since it ran'
+                           : 'stale') +
               ' — last scan, ' + fmtAge(lk.age_seconds) + ', found ' +
               (lk.security === null || lk.security === undefined
                 ? 'no security count' : lk.security + ' security') +
@@ -266,6 +271,14 @@ function patchTitle(p) {
     bits.push('this host\'s patch check predates build reporting — re-run install.sh to verify it');
   }
   return bits.join(' · ');
+}
+
+function invalidatedBy(p) {
+  var by = (p.assessment && p.assessment.invalidated_by) || [];
+  var words = by.map(function (w) {
+    return w === 'installed' ? 'installed packages' : w === 'index' ? 'package indexes' : w;
+  });
+  return words.length ? words.join(' and ') : 'packages';
 }
 
 function patchRow(p) {

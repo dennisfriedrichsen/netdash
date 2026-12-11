@@ -708,7 +708,8 @@ def patch_summary(sample, now):
 
     # Three things a patch reading carries, kept apart because collapsing them
     # is how a failed audit came to read green (issues #50, #54):
-    #   freshness  is the reading current: never / stale / predates_boot / current
+    #   freshness  is the reading current: never / stale / predates_boot /
+    #              invalidated / current
     #   audit      did the security audit run: ok / partial / failed /
     #              unsupported, from the check itself -- or None from a check
     #              older than the field, which cannot tell a failed audit from
@@ -716,6 +717,19 @@ def patch_summary(sample, now):
     #   status     the verdict, which needs a current reading and an audit
     freshness = ("never" if checked is None else "stale" if stale
                  else "predates_boot" if predates_boot else "current")
+    # Current on the clock, but the packages or the indexes it was computed
+    # from have changed since: hermes went on reporting libcups2t64 and patch
+    # as pending security updates for hours after both were installed, because
+    # nothing but the daily check rewrites its answer (issue #55), and an
+    # Ubuntu index refresh can add updates the same way (issue #56). The
+    # collector re-reads the fingerprints the check recorded; a change makes
+    # the old answer history, exactly as a stale one is -- never zero, and
+    # never a current finding.
+    meta = (db.patch_meta(CONN, sample["host"])
+            if CONN is not None and sample.get("host") and checked else {})
+    changed = [c for c in (meta.get("basis_changed") or "").split(",") if c]
+    if freshness == "current" and changed:
+        freshness = "invalidated"
     audit = sample.get("patch_audit")
     if audit is None and sec is not None:
         audit = "ok"
@@ -770,7 +784,8 @@ def patch_summary(sample, now):
     # thing to say. Dated, never acknowledgeable, never presented as current
     # (issue #47).
     last_known = None
-    if freshness in ("stale", "predates_boot") and (sec is not None or oth is not None):
+    if (freshness in ("stale", "predates_boot", "invalidated")
+            and (sec is not None or oth is not None)):
         last_known = {"security": sec, "other": oth, "checked_at": checked,
                       "age_seconds": age, "audit": audit,
                       "packages": list(named)}
@@ -820,8 +835,9 @@ def patch_summary(sample, now):
         "predates_boot": predates_boot,
         "freshness": freshness,
         "audit": audit,
-        # Why status is unknown: never / stale / predates_boot (freshness), or
-        # audit_failed / unaudited / uncounted on a current reading.
+        # Why status is unknown: never / stale / predates_boot / invalidated
+        # (freshness), or audit_failed / unaudited / uncounted on a current
+        # reading.
         "unknown_reason": unknown_reason,
         "last_known": last_known,
         # Is the check itself current and running? A host whose patch state
@@ -850,6 +866,17 @@ def patch_summary(sample, now):
         # When the whole state is silenced, the moment it became so -- the last
         # of the packages to be acknowledged, not the first.
         "acked_at": max(i["acked_at"] for i in acked) if acknowledged else None,
+        # Additive detail on what the answer rests on. Each is {} or None from
+        # a check older than its fields, which reads as "not reported" -- never
+        # as validated, current or assessed.
+        "assessment": {
+            "assessed_at": meta.get("assessed_at"),
+            # True: the package database and indexes are as the check found
+            # them. False: something changed (see invalidated_by). None: the
+            # check recorded nothing to compare, so nobody can say.
+            "validated": (None if "basis_changed" not in meta else not changed),
+            "invalidated_by": changed,
+        },
     }
 
 

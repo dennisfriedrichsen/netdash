@@ -81,6 +81,32 @@ run() { "$@" 2>/dev/null || true; }
 
 mtime() { [ -e "$1" ] && stat -c %Y "$1" 2>/dev/null || true; }
 
+# ---- What the answer was computed from ----
+# An answer describes the packages installed and the indexes read when it was
+# computed, and nothing else rewrites it until the next daily run. hermes went
+# on reporting libcups2t64 and patch as pending security updates for hours
+# after both were installed (issue #55), and an Ubuntu index refresh can bring
+# new updates the same way (issue #56). So the check records a fingerprint of
+# each -- "path=mtime.size", "-" for an absent path -- and the collector, which
+# runs every minute, re-reads them and says when either has moved. That costs
+# a stat per path, not a reassessment.
+#
+# Taken AFTER the refresh and BEFORE the assessment, and compared again after
+# it: a transaction that lands while the check runs would otherwise publish a
+# snapshot that is half one state and half the other, dated as current.
+fingerprint() {
+  for f in "$@"; do
+    printf '%s=%s\n' "$f" "$(stat -c '%Y.%s' "$f" 2>/dev/null || echo -)"
+  done | awk 'NF { printf "%s%s", (n++ ? " " : ""), $0 }'
+}
+INST_PATHS=""; IDX_PATHS=""; B_INST=""; B_IDX=""
+snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(fingerprint $IDX_PATHS); }
+# A numeric field from the state file this run will replace: what an earlier
+# run confirmed stays confirmed, and is carried forward rather than forgotten.
+prev_field() {
+  sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" "$STATE" 2>/dev/null | head -1
+}
+
 # Names of the security-relevant items -- every one of them, uncapped. An
 # acknowledgement in netdash is made against a package by name, so a name that
 # never arrives is a package nobody can review: the old six-name cap with its
@@ -109,6 +135,9 @@ if command -v apt-get >/dev/null 2>&1; then
     if apt-get -qq -o Debug::NoLocking=true update >/dev/null 2>&1
       then REFRESHED=1; else REFRESH_FAILED=1; fi
   fi
+  INST_PATHS="/var/lib/dpkg/status"
+  IDX_PATHS="/var/lib/apt/lists /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/preferences /etc/apt/preferences.d"
+  snap_basis
   # update-success-stamp is written by unattended-upgrades, not by apt itself,
   # so it is often absent; the lists directory mtime is the universal fallback.
   META=$(mtime /var/lib/apt/periodic/update-success-stamp)
@@ -159,6 +188,9 @@ elif command -v dnf5 >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1; then
   # Rows are "name.arch  version  repo"; blank lines and the "Obsoleting
   # Packages" section are dropped by requiring three fields.
   count_dnf() { run $DNF -q check-update "$@" | awk 'NF==3 && $1 ~ /\./ {n++} END{print n+0}'; }
+  INST_PATHS="/var/lib/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite /var/lib/rpm/Packages"
+  IDX_PATHS="/var/cache/libdnf5 /var/cache/dnf /etc/yum.repos.d"
+  snap_basis
   for d in /var/cache/libdnf5 /var/cache/dnf; do
     META=$(mtime "$d"); [ -n "$META" ] && break
   done
@@ -203,6 +235,10 @@ elif command -v pacman >/dev/null 2>&1; then
   # so it cannot leave a partial -Sy behind for a later -Su to turn into a broken
   # partial upgrade. It is therefore the refresh as well as the query, and exits
   # 2 when there is simply nothing to upgrade -- success, not failure.
+  # checkupdates syncs a temporary copy of the indexes, so there is no index
+  # on disk the answer rests on -- only the installed set.
+  INST_PATHS="/var/lib/pacman/local"
+  snap_basis
   if [ "$HAVE_CU" -eq 1 ]; then
     CU=""; rc=0
     CU=$(checkupdates 2>/dev/null) || rc=$?
@@ -246,6 +282,9 @@ elif command -v zypper >/dev/null 2>&1; then
     if zypper --non-interactive --quiet refresh >/dev/null 2>&1
       then REFRESHED=1; else REFRESH_FAILED=1; fi
   fi
+  INST_PATHS="/var/lib/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite /var/lib/rpm/Packages.db"
+  IDX_PATHS="/var/cache/zypp/raw /var/cache/zypp/solv /etc/zypp/repos.d"
+  snap_basis
   case "$ID" in
     *tumbleweed*|*slowroll*)
       # Rolling snapshots ship no patch metadata at all -- patches are a
@@ -287,6 +326,9 @@ elif command -v apk >/dev/null 2>&1; then
     if apk update >/dev/null 2>&1
       then REFRESHED=1; else REFRESH_FAILED=1; fi
   fi
+  INST_PATHS="/lib/apk/db/installed"
+  IDX_PATHS="/var/cache/apk /etc/apk/cache /etc/apk/repositories"
+  snap_basis
   # Alpine publishes secdb JSON at secdb.alpinelinux.org, but nothing in the
   # base system consumes it, so there is no security classification on the host.
   # `apk list --upgradable` is the modern spelling; `apk version -l '<'` is the
@@ -315,6 +357,9 @@ elif command -v slackpkg >/dev/null 2>&1; then
       then REFRESHED=1; else REFRESH_FAILED=1; fi
   fi
   META=$(mtime "$SPDIR/ChangeLog.txt")
+  INST_PATHS="/var/log/packages"
+  IDX_PATHS="$SPDIR/ChangeLog.txt $SPDIR/pkglist /etc/slackpkg/blacklist"
+  snap_basis
 
   # There is no query verb: upgrade-all, declined, is the list. It applies the
   # blacklist and repository priority exactly as a real upgrade would, which a
@@ -513,14 +558,30 @@ if [ -z "$AUDST" ]; then
   if [ "$SEC" = null ]; then AUDST=failed; else AUDST=ok; fi
 fi
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s"}' \
-  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "$AUDST" "$NETDASH_VERSION" "$CHECKER_SHA")
+# The package database or the indexes moved while this ran, so the counts
+# above may be a mix of before and after. They are published with the
+# fingerprints from BEFORE, which no longer match: the collector's next look
+# finds the answer invalidated, so it is shown as history and never as
+# current, and a fresh check follows. Refusing to publish instead would loop
+# for ever on a package manager that touched its own database while reading.
+if [ -n "$INST_PATHS$IDX_PATHS" ] &&
+   { [ "$(fingerprint $INST_PATHS)" != "$B_INST" ] || [ "$(fingerprint $IDX_PATHS)" != "$B_IDX" ]; }; then
+  echo "netdash-patchcheck: packages or indexes changed during the check; published as already invalidated" >&2
+  DET="${DET:+$DET; }packages changed during the check"
+fi
+
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"}' \
+  "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "$AUDST" "$NETDASH_VERSION" "$CHECKER_SHA" \
+  "$NOW" "$B_INST" "$B_IDX")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 
 # Written whole, then moved into place: the collector reads this file every
 # 30-60s and must never catch a half-written one.
+# The temporary name is this run's own: the collector can start a check while
+# the daily one is still running (see its "still about this host"), and two
+# runs sharing one .tmp could move each other's half-written file into place.
 mkdir -p "$(dirname "$STATE")"
-printf '%s\n' "$JSON" > "$STATE.tmp"
-mv "$STATE.tmp" "$STATE"
+printf '%s\n' "$JSON" > "$STATE.tmp.$$"
+mv "$STATE.tmp.$$" "$STATE"
 chmod 644 "$STATE"

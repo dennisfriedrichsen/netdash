@@ -373,6 +373,7 @@ esac
 # An absent, unreadable or truncated file reports null, which the server
 # renders as "unknown" -- never as up to date.
 PATCHES=null
+PSTATE=""
 # An explicit NETDASH_PATCH_STATE is authoritative: if the admin names a file
 # and it is missing or malformed, that reports unknown rather than quietly
 # falling through to some other host-state file left in a default location.
@@ -384,14 +385,60 @@ fi
 for f in $PATCH_FILES; do
   [ -r "$f" ] || continue
   P=$(tr -d '\n' < "$f" 2>/dev/null || true)
-  case "$P" in '{'*'}') PATCHES="$P"; break ;; esac
+  case "$P" in '{'*'}') PATCHES="$P"; PSTATE=$f; break ;; esac
 done
 # Run inside a jail by its host (see "Jails, from the host" below), the host's
 # copy of the jail's patch check arrives here directly: it lives on the host,
 # never in the jail's filesystem where the jail could rewrite it.
 case "${NETDASH_PATCHES_JSON:-}" in
-  '{'*'}'|null) PATCHES="$NETDASH_PATCHES_JSON" ;;
+  '{'*'}'|null) PATCHES="$NETDASH_PATCHES_JSON"; PSTATE="" ;;
 esac
+
+# ---- Is the patch answer still about this host? ----
+# The check records what its answer was computed from -- the package database
+# and the indexes, as "path=mtime.size" -- and nothing but the next daily run
+# rewrites the answer. Installing the very updates it lists leaves them listed
+# as pending security updates until then: hermes did, for hours (issue #55).
+# One stat per path says whether that is still the state of the host, and the
+# server shows a moved one as history, not as a finding and not as zero.
+#
+# A moved basis also starts the check, in the background and without a
+# metadata refresh -- no network, the same answer a daily run would give
+# against the indexes on disk -- at most once in ten minutes, so a long
+# upgrade does not set off one per minute. NETDASH_PATCH_REASSESS=no leaves
+# it to the schedule; the answer still reads invalidated meanwhile.
+basis_moved() { # "path=stamp ..." -> succeeds when any path differs now
+  for t in $1; do
+    [ "$(stat -f '%m.%z' "${t%=*}" 2>/dev/null || echo -)" = "${t##*=}" ] || return 0
+  done
+  return 1
+}
+PATCH_MOVED=""
+case "$PATCHES" in
+  *'"basis_installed":"'*|*'"basis_index":"'*)
+    basis_moved "$(printf '%s' "$PATCHES" | sed -n 's/.*"basis_installed":"\([^"]*\)".*/\1/p')" \
+      && PATCH_MOVED=installed
+    basis_moved "$(printf '%s' "$PATCHES" | sed -n 's/.*"basis_index":"\([^"]*\)".*/\1/p')" \
+      && PATCH_MOVED="${PATCH_MOVED:+$PATCH_MOVED,}index"
+    PATCHES="${PATCHES%\}},\"basis_changed\":\"$PATCH_MOVED\"}"
+    ;;
+esac
+if [ -n "$PATCH_MOVED" ] && [ -n "$PSTATE" ] && [ "$MODE" != --print ] \
+   && [ "${NETDASH_PATCH_REASSESS:-yes}" != no ]; then
+  RECHK=""
+  for c in "${NETDASH_PATCHCHECK:-}" "$(dirname "$0")/netdash-patchcheck" "$(dirname "$0")/netdash-patchcheck.sh"; do
+    [ -n "$c" ] && [ "$c" != no ] && [ -r "$c" ] && { RECHK=$c; break; }
+  done
+  [ "${NETDASH_PATCHCHECK:-}" = no ] && RECHK=""
+  RLAST=""; read -r RLAST < "$PSTATE.reassess" 2>/dev/null || true
+  case "$RLAST" in ""|*[!0-9]*) RLAST=0 ;; esac
+  RNOW=$(date +%s)
+  if [ -n "$RECHK" ] && [ $((RNOW - RLAST)) -ge 600 ] \
+     && printf '%s\n' "$RNOW" > "$PSTATE.reassess" 2>/dev/null; then
+    env NETDASH_PATCH_REFRESH=no NETDASH_JAILS=no NETDASH_PATCH_STATE="$PSTATE" \
+      /bin/sh "$RECHK" </dev/null >/dev/null 2>&1 &
+  fi
+fi
 
 # ---- ZFS pool health ----
 # `zpool status -p` as text, parsed by the server (server/zfs.py): a parser

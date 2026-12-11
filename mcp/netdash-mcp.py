@@ -198,6 +198,14 @@ def patches_brief(p):
         }) or None,
         "acknowledged": p.get("acknowledged") or None,
         "detail": p.get("detail") or None,
+        # Whether the answer still describes the host: invalidated_by names
+        # what changed since it ran (issues #55, #56). validated None means
+        # the check recorded nothing to compare -- not that it is valid.
+        "assessment": _drop_none({
+            "assessed": iso((p.get("assessment") or {}).get("assessed_at")),
+            "validated": (p.get("assessment") or {}).get("validated"),
+            "invalidated_by": (p.get("assessment") or {}).get("invalidated_by") or None,
+        }) or None,
     })
 
 

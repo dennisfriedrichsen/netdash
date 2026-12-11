@@ -921,11 +921,58 @@ reads a numeric count as `ok`, and a null count with nothing else pending as
 
 The server reports the three things a reading carries apart, so none of them
 has to be inferred from another: `freshness` (`never`, `stale`,
-`predates_boot`, `current`), `audit`, and the verdict `status`, with
+`predates_boot`, `invalidated`, `current`), `audit`, and the verdict `status`, with
 `unknown_reason` saying which made it unknown. A reading that is no longer
 current keeps what it found as `last_known` (counts, package names, when) —
 the card reads *check stale · last 2 security* — but those are history: not
 acknowledgeable, not current, and not cleared either.
+
+### What the answer rests on
+
+A check also says what its answer was computed from, so it can stop being
+believed the moment that changes rather than at `patch_stale_hours`. All of
+these are additive: a check older than them sends none, and the server then
+says *not reported* — never *validated*, *current* or *assessed*.
+
+| field | from | meaning |
+|---|---|---|
+| `assessed_at` | check | when the assessment ran (`checked_at` is when its metadata was last known current, and can be older) |
+| `basis_installed`, `basis_index` | check | `path=mtime.size` for the package database and for the indexes read (`-` for an absent path), taken after any refresh and before the assessment |
+| `basis_changed` | collector | `""` when every recorded path is as it was, else `installed`, `index` or both |
+
+**A moved basis invalidates the answer.** The collector re-stats the recorded
+paths every run. When either has moved, the server reports `freshness:
+invalidated` and `unknown_reason: invalidated`; the old counts and names
+become `last_known` history, exactly as a stale check's do, and the card reads
+*changed since check · last 2 security*. hermes went on listing libcups2t64
+and patch as pending security updates for hours after both were installed
+(issue #55), and an index refresh can add ordinary updates the same way
+(issue #56). An invalidated answer never rewrites the pending list or the
+acknowledgements.
+
+The collector then runs the check once in the background with
+`NETDASH_PATCH_REFRESH=no` — the indexes on disk, no network — at most once in
+ten minutes (`NETDASH_PATCH_REASSESS=no` leaves it to the schedule). That run
+dates itself by the later of the cache's mtime and the last refresh it knows
+succeeded. A package transaction that lands *during* a check makes the check
+publish with its before-fingerprints, so its answer arrives already
+invalidated rather than as a current mix of two states. Jails checked from
+their host are invalidated the same way but reassessed only by the host's
+daily run.
+
+**Paths fingerprinted**: apt `/var/lib/dpkg/status` and `/var/lib/apt/lists`
+plus sources and preferences; dnf and zypper the rpm database and their caches;
+pacman `/var/lib/pacman/local` (checkupdates syncs a private copy, so no index);
+apk `/lib/apk/db/installed` and its caches; slackpkg `/var/log/packages` and
+its ChangeLog and package list; FreeBSD and DragonFly `local.sqlite`,
+`/var/db/freebsd-update`, `vuln.xml` and each `repos/*/db` in use; NetBSD the
+pkgdb and `pkgin.db`; OpenBSD `/var/db/pkg` and `/var/syspatch`; MidnightBSD
+mport's two databases. macOS, illumos and the appliances record none.
+
+The server adds:
+
+- `assessment`: `assessed_at`, `validated` (true / false / null when nothing
+  was recorded) and `invalidated_by`.
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know
