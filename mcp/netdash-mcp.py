@@ -62,8 +62,11 @@ patch and end-of-life findings it last reported still count.
 History is summarised, never complete by assumption: host_detail says what
 resolution answered, how much of the window it covers -- through its end, so
 a host silent for the last quarter hour is not complete -- and how its
-averages are weighted. Hourly rollups give the hour a peak fell in, not its
-minute; daily disk points are each day's peak, not its reading at a moment.
+averages are weighted. window.history.complete is about rows of any metric;
+window.history.metrics says per metric (cpu, mem) how many of those rows carry
+a value. Full hourly buckets with no CPU readings are no CPU data, not idle.
+Hourly rollups give the hour a peak fell in, not its minute; daily disk points
+are each day's peak, not its reading at a moment.
 
 A patch answer is only as good as its scope. freshness "invalidated" means
 packages or indexes changed after the check ran: its counts are last_known
@@ -511,6 +514,53 @@ RAW_GAP_MIN, RAW_GAP_MAX = 300, 900
 
 def _raw_gap_limit(typical):
     return max(RAW_GAP_MIN, min(3 * (typical or 60), RAW_GAP_MAX))
+
+
+def metric_coverage(hist, key, n_key, resolution):
+    """How much of the history carries this one metric.
+
+    Apart from the window's global rows on purpose: mercury's three days had
+    72 full hourly buckets and 3,959 readings, and not one CPU or memory
+    value among them (issue #58). A bucket being complete says it holds every
+    reading that arrived, not that any reading had this metric in it. A real
+    zero is a reading; only a null is absent. Hourly buckets from before
+    per-hour counts carry no n, so their reading count is unknown -- neither
+    zero nor full."""
+    usable = [p for p in hist if p.get(key) is not None]
+    out = {"points": len(hist), "usable_points": len(usable),
+           "missing_points": len(hist) - len(usable)}
+    if resolution == "hourly":
+        ns = [p.get(n_key) for p in usable]
+        known = [n for n in ns if isinstance(n, int)]
+        out["readings"] = sum(known) if len(known) == len(ns) else None
+        if len(known) != len(ns):
+            out["buckets_without_reading_count"] = len(ns) - len(known)
+        # A bucket that says it counted no readings of this metric is a known
+        # zero, which is different from a legacy bucket that never said.
+        out["buckets_with_zero_readings"] = sum(
+            1 for p in hist if p.get(key) is None and p.get(n_key) == 0)
+    if usable:
+        out["observed_from"] = iso(usable[0]["ts"])
+        out["observed_to"] = iso(usable[-1]["ts"] + (HOUR if resolution == "hourly" else 0))
+        if resolution == "hourly":
+            out["observed_bounds_are"] = "hourly bucket bounds, not reading times"
+    if not hist:
+        out["state"], out["explanation"] = "unknown", "no history rows in this window"
+    elif not usable:
+        out["state"] = "none"
+        out["explanation"] = ("none of the %d %s in this window carries a value; "
+                              "no statistics are given, and none were invented"
+                              % (len(hist), "hourly buckets" if resolution == "hourly"
+                                 else "readings"))
+    elif len(usable) < len(hist):
+        out["state"] = "partial"
+        out["explanation"] = "%d of %d %s carry a value" % (
+            len(usable), len(hist), "hourly buckets" if resolution == "hourly" else "readings")
+    else:
+        out["state"] = "full"
+    return out
+
+
 def history_quality(hist, resolution, minutes, now):
     """How much of the asked-for window the CPU and memory history covers.
 
@@ -523,11 +573,17 @@ def history_quality(hist, resolution, minutes, now):
     the global rows, any metric; `metrics` says per metric whether those rows
     carry it. `complete` is true only when nothing above says otherwise."""
     start = now - minutes * 60
+    metrics = {
+        "cpu": metric_coverage(hist, "cpu_pct", "cpu_n", resolution),
+        "mem": metric_coverage(hist, "mem_pct", "mem_n", resolution),
+    }
     if not hist:
         return {"resolution": resolution, "points": 0, "complete": False,
-                "warning": "no history in this window"}
+                "scope": "global rows, any metric",
+                "warning": "no history in this window", "metrics": metrics}
     out = {"resolution": resolution, "points": len(hist),
-           "observed_from": iso(hist[0]["ts"])}
+           "observed_from": iso(hist[0]["ts"]),
+           "scope": "global rows, any metric"}
     warn = []
     if resolution == "hourly":
         expected = now // HOUR - start // HOUR + 1
@@ -583,6 +639,7 @@ def history_quality(hist, resolution, minutes, now):
     out["complete"] = not warn
     if warn:
         out["warning"] = "; ".join(warn)
+    out["metrics"] = metrics
     return out
 
 

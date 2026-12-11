@@ -5217,6 +5217,84 @@ PYEOF
         "assert d['seeded']=={'cerium': 'ok'}, d['seeded']" "$J"
 fi
 
+if want history-quality; then
+  # Issues #57 and #58: the window a history covers, through its end, and per
+  # metric -- read off the MCP's own functions, offline.
+  echo "history-quality (a window is covered to its end, and per metric)"
+  snippet() { python3 - "$@" <<'PY'
+import importlib.util,json,sys
+spec=importlib.util.spec_from_file_location("ndmcp",f"{sys.argv[1]}/mcp/netdash-mcp.py")
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+q=m.history_quality
+out={}
+# silicon, 2026-12-11: 43 readings 62 s apart, the last 961 s before the API's now.
+now=1796987879; last=now-961
+sil=[{"ts":last-62*i,"cpu_pct":3.0,"mem_pct":40.0} for i in range(42,-1,-1)]
+out["silicon"]=q(sil,"raw",60,now)
+# rubidium: 60 readings a minute apart, the last 57 s before now.
+out["rubidium"]=q([{"ts":now-57-60*i,"cpu_pct":2.7,"mem_pct":27.1} for i in range(59,-1,-1)],"raw",60,now)
+n=100000; st=n-3600
+out["single"]=q([{"ts":st+60,"cpu_pct":1,"mem_pct":2}],"raw",60,n)
+out["tail31"]=q([{"ts":st+60*i,"cpu_pct":1,"mem_pct":2} for i in range(1,30)],"raw",60,n)
+out["none"]=q([],"raw",60,n)
+# Tolerance boundary: 300 s exactly is continuous, 301 is not.
+reg=lambda end:[{"ts":end-60*i,"cpu_pct":1,"mem_pct":1} for i in range(59,-1,-1)]
+out["at_limit"]=q(reg(n-300),"raw",60,n)
+out["past_limit"]=q(reg(n-301),"raw",60,n)
+# Two readings fifty minutes apart: a long inferred interval certifies nothing.
+out["sparse"]=q([{"ts":st+60,"cpu_pct":1,"mem_pct":1},{"ts":st+60+3000,"cpu_pct":1,"mem_pct":1}],"raw",60,n)
+# Leading, internal and trailing gaps all reported at once.
+lead=[{"ts":st+900+60*i,"cpu_pct":1,"mem_pct":1} for i in range(10)]
+mid=[{"ts":st+2400+60*i,"cpu_pct":1,"mem_pct":1} for i in range(5)]
+out["all_gaps"]=q(lead+mid,"raw",60,n)
+# Duplicates, out of order, and a reading stamped after the window.
+mess=reg(n-30)+reg(n-30)[::-1]+[{"ts":n+500,"cpu_pct":1,"mem_pct":1}]
+out["messy"]=q(mess,"raw",60,n)
+# Nulls are absent, zeros are readings.
+out["nulls"]=q([{"ts":n-60*i,"cpu_pct":(0.0 if i%2 else None),"mem_pct":None} for i in range(59,-1,-1)],"raw",60,n)
+# mercury, 2026-12-11: 72 full hours, 3,959 readings, no CPU or memory in any.
+hn=1796987879; hs=hn-4320*60
+first=(hs//3600+1)*3600
+merc=[{"ts":first+3600*i,"samples":55,"coverage":"full","cpu_pct":None,"mem_pct":None,
+       "cpu_n":0,"mem_n":0} for i in range(72)]
+merc[0]["samples"]=55+3959-55*72
+out["mercury"]=q(merc,"hourly",4320,hn)
+out["mercury_stats"]=m.series_stats(merc,"cpu_pct","cpu_min","cpu_max","cpu_n",3600)
+# Legacy hours with no per-hour count: unknown, not zero and not full.
+leg=[{"ts":first+3600*i,"samples":60,"coverage":"unknown","cpu_pct":5.0,"mem_pct":50.0} for i in range(3)]
+out["legacy"]=q(leg,"hourly",180,first+3*3600)
+# CPU only.
+cpu_only=[{"ts":first+3600*i,"samples":60,"coverage":"full","cpu_pct":5.0,"cpu_n":60,
+           "mem_pct":None,"mem_n":0} for i in range(3)]
+out["cpu_only"]=q(cpu_only,"hourly",180,first+3*3600)
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "silicon's captured window is incomplete: 961 s unobserved at its end" \
+        "x=d['silicon']; assert x['complete'] is False and x['unobserved_tail_seconds']==961 and x['points']==43 and x['observed_to'].startswith('2026-12-11T') and 'last 961 seconds' in x['warning'], x" "$J"
+  check "rubidium's, 57 s from its end at a 60 s cadence, is complete" \
+        "x=d['rubidium']; assert x['complete'] is True and x['unobserved_tail_seconds']==57, x" "$J"
+  check "one reading 59 minutes ago, a 31-minute tail, and no history are all incomplete" \
+        "assert not d['single']['complete'] and d['single']['unobserved_tail_seconds']==3540 and not d['tail31']['complete'] and not d['none']['complete'], d" "$J"
+  check "the tolerance is inclusive: 300 s complete, 301 s not" \
+        "assert d['at_limit']['complete'] and not d['past_limit']['complete'], (d['at_limit'],d['past_limit'])" "$J"
+  check "two readings fifty minutes apart do not certify the hour between them" \
+        "x=d['sparse']; assert not x['complete'] and x['gap_tolerance_seconds']==900 and 'cadence' in x, x" "$J"
+  check "leading, internal and trailing gaps are all reported together" \
+        "w=d['all_gaps']['warning']; assert 'start 15 minutes' in w and 'silences' in w and 'last' in w, w" "$J"
+  check "duplicates collapse, order is restored, a future reading is not used" \
+        "x=d['messy']; assert x['complete'] is False and x['points_after_window_end']==1 and x['unobserved_tail_seconds']==30, x" "$J"
+  check "a zero is a reading and a null is not; memory with none says so" \
+        "c=d['nulls']['metrics']; assert c['cpu']['usable_points']==30 and c['cpu']['state']=='partial' and c['mem']['state']=='none' and 'invented' in c['mem']['explanation'], c" "$J"
+  check "mercury: 72 full hours and 3959 readings globally, and no CPU or memory in any" \
+        "x=d['mercury']; c=x['metrics']; assert x['coverage']=={'full':72} and x['readings']==3959 and x['warning']=='1 of 73 hours have no data' and c['cpu']['state']=='none' and c['cpu']['readings']==0 and c['cpu']['buckets_with_zero_readings']==72 and c['mem']['usable_points']==0 and d['mercury_stats'] is None, x" "$J"
+  check "legacy hours without a reading count are unknown, not zero" \
+        "c=d['legacy']['metrics']['cpu']; assert c['readings'] is None and c['buckets_without_reading_count']==3 and c['state']=='full', c" "$J"
+  check "CPU and memory coverage are independent" \
+        "c=d['cpu_only']['metrics']; assert c['cpu']['state']=='full' and c['cpu']['readings']==180 and c['mem']['state']=='none', c" "$J"
+fi
+
 if want history-seed; then
   echo "history-seed (reseeding reads a long event log without stalling startup)"
   snippet() { python3 - "$@" <<'PYEOF'
