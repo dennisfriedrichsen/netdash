@@ -628,6 +628,16 @@ patch_schedule() {
   # root can read it.
   if [ "$(id -u 2>/dev/null)" = 0 ]; then echo false; else echo null; fi
 }
+# ---- What the readings are, inside a jail ----
+# Not what they are on a host (issue #66): CPU is the jail's processes' ps
+# %cpu, a decaying average, over the parent's cores; memory is their summed
+# RSS against the parent's RAM -- shared pages counted once per process, and
+# no jail limit implied; disk is the jail root's dataset. Declared so nothing
+# downstream reads a low percentage as room under a jail allocation.
+if [ "$JAILED" = 1 ]; then
+  EXTRA="$EXTRA,\"metric_basis\":{\"cpu\":\"process_cpu_decay_per_parent_core\",\"mem\":\"process_rss_sum_of_parent_ram\",\"disk\":\"jail_root_dataset\"}"
+fi
+
 # A jail can be checked from its host (see "Jails, from the host"), so its own
 # crontab lacking the check proves nothing there.
 if [ "$JAILED" = 1 ] || [ -n "${NETDASH_PATCHES_JSON:-}" ]; then PSCHED=null; else PSCHED=$(patch_schedule); fi

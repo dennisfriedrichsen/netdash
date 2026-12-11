@@ -1410,10 +1410,12 @@ function renderOverview(data, tab) {
     h.disk.mounts.forEach(function (d) {
       if (d.pct !== null && (!worst || d.pct > worst.pct)) worst = d;
     });
-    a.appendChild(meter('Disk' + (worst ? ' · ' + worst.mount : ''),
+    var md = meter('Disk' + (worst ? ' · ' + worst.mount : ''),
       h.disk.worst_pct, h.disk.status,
       worst && worst.total_bytes ? fmtDiskFree(worst) +
-              (h.disk.mounts.length > 1 ? '  (+' + (h.disk.mounts.length - 1) + ' more)' : '') : ''));
+              (h.disk.mounts.length > 1 ? '  (+' + (h.disk.mounts.length - 1) + ' more)' : '') : '');
+    if (worst && basisTitle(h, 'disk', worst.mount)) md.title = basisTitle(h, 'disk', worst.mount);
+    a.appendChild(md);
 
     if (h.source !== 'services') a.appendChild(patchRow(h.patches));
     if (h.fleet) a.appendChild(fleetRow(h.fleet));
@@ -2012,6 +2014,11 @@ function renderDetail(host, data, range) {
     }
     bd.style.color = st(d.status).css;
     pd.appendChild(bd);
+    if (diskBasisText(c, d.mount)) {
+      var dbl = el('div', 'sub', diskBasisText(c, d.mount));
+      dbl.title = basisTitle(c, 'disk', d.mount) || '';
+      pd.appendChild(dbl);
+    }
 
     /* Null stays null: a reading the server could not turn into a percentage
        is a break in the line, never an empty disk. */

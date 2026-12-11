@@ -903,6 +903,25 @@ METRIC_BASIS = {
         "detail": "used = the RAM total configured for this hub (hubitat.mem_total_bytes) "
                   "minus the free OS memory the hub reports; the total is declared, "
                   "not measured"},
+    # FreeBSD jails (issue #66)
+    "process_cpu_decay_per_parent_core": {
+        "quantity": "cpu", "measured": True,
+        "label": "jail processes' %cpu per parent core",
+        "detail": "the sum of the jail's visible processes' ps %cpu -- a decaying "
+                  "average, not a one-second sample -- divided by the parent "
+                  "host's cores"},
+    "process_rss_sum_of_parent_ram": {
+        "quantity": "memory", "measured": True,
+        "label": "jail processes' RSS of parent RAM",
+        "detail": "the sum of the jail's processes' resident sizes against the "
+                  "parent host's physical RAM: shared pages count once per "
+                  "process, and no jail memory limit is implied by a low figure"},
+    "jail_root_dataset": {
+        "quantity": "disk", "measured": True,
+        "label": "jail root dataset",
+        "detail": "the jail root's filesystem or dataset accounting; datasets on "
+                  "one pool share its space, so these are not unique physical use "
+                  "and do not add up across jails"},
 }
 
 
