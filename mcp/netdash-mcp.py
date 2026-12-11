@@ -64,6 +64,15 @@ resolution answered, how much of the window it covers, and how its averages
 are weighted. Hourly rollups give the hour a peak fell in, not its minute;
 daily disk points are each day's peak, not its reading at a moment.
 
+A patch answer is only as good as its scope. freshness "invalidated" means
+packages or indexes changed after the check ran: its counts are last_known
+history, not findings. coverage says per domain (packages, base, kernel,
+firmware) what the check can assess and whether it did; a zero means nothing
+outside a domain whose outcome is "assessed", and never comprehensive
+security. plan separates what "other" counts (catalogue versions or a
+solver's transaction) from what an upgrade would install; staged is a base
+update by what it touches, not a vulnerable package.
+
 A host with "collector": false runs no collector -- a printer, a camera, a
 router -- and is on the dashboard only because a service check names it. It
 has no readings and never reports; its status is the reachability probe's
@@ -214,7 +223,20 @@ def patches_brief(p):
                    for k, v in (p.get("inputs") or {}).items()} or None,
         "plan": p.get("plan") or None,
         "staged": p.get("staged") or None,
+        "coverage": _coverage_brief(p.get("coverage")),
     })
+
+
+def _coverage_brief(c):
+    """Per domain: capability/outcome, e.g. "supported/assessed",
+    "unsupported/not_assessed". A zero only means anything inside a domain
+    whose outcome is "assessed"."""
+    if not c or not c.get("domains"):
+        return None
+    out = {d: "%s/%s" % (v.get("capability"), v.get("outcome"))
+           for d, v in c["domains"].items()}
+    out["reboot"] = c.get("reboot")
+    return out
 
 
 def eol_brief(e):

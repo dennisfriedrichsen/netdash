@@ -996,6 +996,16 @@ The server adds:
   one stage cannot cover the next; acks made before that suffix existed are
   asked for once more. A pkgbase host with a leftover `freebsd-update` stage
   says so in its detail and does not count it.
+- `coverage`: per domain (`packages`, `base`, `kernel`, `firmware`), the
+  source's `capability` (`supported`, `partial`, `availability`,
+  `unsupported`, `included`, `unknown`), its `method`, and this reading's
+  `outcome` (`assessed`, `failed`, `availability_only`, `not_assessed`,
+  `via_packages`, or the freshness when not current), plus whether a reboot
+  can be determined at all (issue #64). A zero means something only inside a
+  domain whose outcome is `assessed`: OpenBSD's syspatch covers base errata,
+  never packages; NetBSD's package audit says nothing of base; Homebrew, IPS
+  and the appliances report availability, not security. An unrecognised
+  source is `unknown` everywhere.
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know

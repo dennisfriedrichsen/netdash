@@ -358,6 +358,18 @@ function patchMoreBits(p) {
             : i.refresh === 'none' ? 'not refreshed by the check; ' + when : when;
     out.push(kv[1] + ': ' + how);
   });
+  var cov = p.coverage && p.coverage.domains;
+  if (cov) {
+    var not = [], avail = [];
+    ['packages', 'base', 'kernel', 'firmware'].forEach(function (d) {
+      var c = cov[d];
+      if (!c) return;
+      if (c.capability === 'unsupported' || c.capability === 'unknown') not.push(d);
+      else if (c.capability === 'availability') avail.push(d);
+    });
+    if (avail.length) out.push('availability only, no security classification: ' + avail.join(', '));
+    if (not.length) out.push('not assessed by this check: ' + not.join(', '));
+  }
   return out;
 }
 
@@ -2005,8 +2017,11 @@ function renderDetail(host, data, range) {
 
   if (pp.checked_at) {
     if (pp.security === null || pp.security === undefined) {
-      p4.appendChild(el('div', 'sub',
-        'no security classification available on this platform'));
+      /* Only a declared-unsupported audit is a platform without one; a null
+         from a failed or unreported audit is not (issue #64). */
+      p4.appendChild(el('div', 'sub', pp.audit === 'unsupported'
+        ? 'no security classification available on this platform'
+        : 'security not classified by this check — not a clean result'));
     } else if (pp.other !== null && pp.other !== undefined) {
       p4.appendChild(el('div', 'sub', pp.security + ' security · ' + pp.other + ' other'));
     }

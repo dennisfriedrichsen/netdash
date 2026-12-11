@@ -1882,6 +1882,235 @@ PY
   fi
 fi
 
+if want patch-basis; then
+  # Issues #55 #56 #59 #60 #61 #63 #64: what a patch answer rests on, carried
+  # from the check through the collector and the server to the card.
+  if ! command -v node >/dev/null 2>&1; then
+    echo "patch-basis (SKIPPED -- node not installed)"
+  else
+  echo "patch-basis (an answer the host has moved on from is history, not a finding)"
+  snippet() { python3 - "$@" <<'PY'
+import json,os,re,subprocess,sys,tempfile,time
+root=sys.argv[1]; sys.path.insert(0,f"{root}/server")
+out={}
+tmp=tempfile.mkdtemp()
+# stat as both families spell it, so either collector's block runs anywhere.
+shim=os.path.join(tmp,"bin"); os.mkdir(shim)
+with open(f"{shim}/stat","w") as f:
+    f.write('''#!/bin/sh
+fmt=$2; p=$3
+exec %s -c 'import os,sys
+try: st=os.stat(sys.argv[2])
+except OSError: sys.exit(1)
+print("%%d.%%d" %% (st.st_mtime, st.st_size))' "$fmt" "$p"
+''' % sys.executable)
+os.chmod(f"{shim}/stat",0o755)
+env={"PATH":shim+":/usr/bin:/bin:"+os.path.dirname(sys.executable)}
+
+# ---- the check's fingerprint, and the collector reading it back ----
+lsrc=open(f"{root}/collectors/linux/netdash-patchcheck.sh").read()
+fp=re.search(r"(fingerprint\(\) \{.*?\n\})", lsrc, re.S).group(1)
+status=os.path.join(tmp,"status"); lists=os.path.join(tmp,"lists")
+open(status,"w").write("a\n"); os.mkdir(lists); os.utime(status,(1000,1000)); os.utime(lists,(2000,2000))
+def sh(script, extra=None):
+    return subprocess.run(["sh","-c",script],capture_output=True,text=True,env={**env,**(extra or {})}).stdout
+bi=sh(fp+f'\nfingerprint {status}')
+bx=sh(fp+f'\nfingerprint {lists} {tmp}/absent')
+out["fingerprint"]=[bi,bx]
+
+stub=os.path.join(tmp,"recheck.sh")
+open(stub,"w").write('echo "$NETDASH_PATCH_REFRESH $NETDASH_JAILS $NETDASH_PATCH_STATE" >> "%s/ran"\n' % tmp)
+for fam in ("linux","bsd"):
+    src=open(f"{root}/collectors/{fam}/netdash-collector.sh").read()
+    blk=re.search(r"(PATCHES=null\n.*?)\n# ---- ZFS pool health", src, re.S).group(1)
+    state=os.path.join(tmp,f"{fam}.json")
+    def run(mode="", jail=None):
+        json.dump({"security":2,"other":11,"checked_at":1,"source":"apt","packages":"libcups2t64, patch",
+                   "basis_installed":bi,"basis_index":bx}, open(state,"w"), separators=(",",":"))
+        ex={"NETDASH_PATCH_STATE":state,"NETDASH_PATCHCHECK":stub,"MODE":mode}
+        if jail is not None: ex["NETDASH_PATCHES_JSON"]=jail
+        r=sh('MODE="$MODE"\n'+blk+'\nwait\nprintf "%s" "$PATCHES"', ex)
+        return json.loads(r)
+    res={"unchanged":run("--print")["basis_changed"]}
+    os.utime(status,(1001,1001)); res["installed"]=run("--print")["basis_changed"]
+    os.utime(lists,(2001,2001)); res["both"]=run("--print")["basis_changed"]
+    res["ran_from_print"]=os.path.exists(f"{tmp}/ran")
+    run(); run()   # the second inside ten minutes: not started again
+    res["ran"]=open(f"{tmp}/ran").read().splitlines() if os.path.exists(f"{tmp}/ran") else []
+    os.remove(f"{tmp}/ran") if os.path.exists(f"{tmp}/ran") else None
+    os.remove(state+".reassess") if os.path.exists(state+".reassess") else None
+    open(os.path.join(tmp,"legacy.json"),"w").write('{"security":0,"other":0,"checked_at":1}\n')
+    res["legacy"]=json.loads(sh('MODE=--print\n'+blk+'\nprintf "%s" "$PATCHES"',
+                                {"NETDASH_PATCH_STATE":os.path.join(tmp,"legacy.json")}))
+    out[fam]=res
+    os.utime(status,(1000,1000)); os.utime(lists,(2000,2000))
+
+# ---- apt: the solver's four, not the fifteen phased candidates ----
+prog=re.search(r'"\$UPG" \| awk \'(.*?)\'\)', lsrc, re.S).group(1)
+fx=open(f"{root}/tests/fixtures/linux/apt-dist-upgrade-phased.txt").read()
+out["apt_phased"]=subprocess.run(["awk",prog],input=fx,capture_output=True,text=True).stdout.split()
+
+# ---- pkg's solver beside the catalogue (issue #59) ----
+bsrc=open(f"{root}/collectors/bsd/netdash-patchcheck.sh").read()
+jn=re.search(r"(join_names\(\) \{.*?\n\})", bsrc, re.S).group(1)
+solver=re.search(r"(pkg_solver\(\) \{.*?\n\})\n", bsrc, re.S).group(1)
+with open(f"{shim}/pkg","w") as f:
+    f.write('#!/bin/sh\ncat "$PKG_FIXTURE"\nexit ${PKG_RC:-0}\n')
+os.chmod(f"{shim}/pkg",0o755)
+def solve(text, rc=0):
+    fxp=os.path.join(tmp,"pkgfx"); open(fxp,"w").write(text)
+    r=sh(jn+"\n"+solver+'\nEXTRA_JSON=""\npkg_solver\nprintf "%s" "$EXTRA_JSON"',
+         {"PKG_FIXTURE":fxp,"PKG_RC":str(rc)})
+    return json.loads("{"+r.lstrip(",")+"}")
+fd=f"{root}/tests/fixtures/freebsd"
+out["solver"]={
+  "held":solve(open(f"{fd}/pkg-upgrade-n-heldback.txt").read(), 1),
+  "held_none":solve(open(f"{fd}/pkg-upgrade-n-heldback-none.txt").read()),
+  "none":solve(open(f"{fd}/pkg-upgrade-n-none.txt").read()),
+  "failed":solve("pkg: Cannot get an advisory lock on a database, it is locked by another process\n", 3),
+  "contradicts":solve(open(f"{fd}/pkg-upgrade-n-heldback.txt").read().replace("upgraded: 23","upgraded: 24"), 1),
+}
+
+# ---- what a staged freebsd-update touches (issue #63) ----
+scan=re.search(r"(staged_scan\(\) \{.*?\n\})\n", bsrc, re.S).group(1)
+def staged(paths):
+    wd=tempfile.mkdtemp(dir=tmp)
+    if paths is not None:
+        os.mkdir(f"{wd}/0a1b2c3d4e5f60718293")
+        open(f"{wd}/0a1b2c3d4e5f60718293/INDEX-NEW","w").write(
+            "".join(p+"|f|0|0|0644|0|deadbeef|\n" for p in paths))
+        os.symlink("0a1b2c3d4e5f60718293", f"{wd}/feedface-install")
+    r=sh(scan.replace("WD=/var/db/freebsd-update", "WD="+wd)+'\nEXTRA_JSON=""\nstaged_scan\nprintf "%s|%s" "$STG_ID" "$EXTRA_JSON"')
+    sid,ex=r.split("|",1)
+    return {"id":sid, **json.loads("{"+ex.lstrip(",")+"}")}
+src_only=["/usr/src/sys/kern/f%d.c" % i for i in range(81)]
+plex=["/usr/src/lib/f%d.c" % i for i in range(117)]+["/etc/ssh/sshd_config","/var/db/etcupdate/current/etc/ssh/sshd_config"]
+out["staged"]={"fastfetch":staged(src_only),"plex":staged(plex),"missing":staged(None)}
+
+# ---- the server: invalidation, plan, staged, inputs, coverage ----
+import app, db
+app.CFG={"patch_stale_hours":48}
+app.CONN=db.connect(os.path.join(tmp,"t.db"))
+now=int(time.time())
+def ingest(host, p, ts=None):
+    db.insert_sample(app.CONN,{"host":host,"ts":ts or now,"uptime_seconds":30*86400,"patches":p})
+def summ(host, **kw):
+    row={"host":host,"ts":now,"uptime_seconds":30*86400,"patch_detail":None,"patch_reboot":None}
+    row.update(kw)
+    return app.patch_summary(row, now)
+base={"security":2,"other":11,"checked_at":now-600,"source":"apt","audit":"ok",
+      "packages":"libcups2t64, patch","basis_installed":"x","basis_index":"y","assessed_at":now-600}
+ingest("hermes", dict(base, basis_changed=""))
+ok=summ("hermes",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
+# The very packages it named were then installed; the same file comes back
+# with a moved basis, and a list it would no longer produce.
+ingest("hermes", dict(base, basis_changed="installed", packages="something-else"), now+1)
+inv=summ("hermes",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
+out["server"]={"ok":ok,"inv":inv,"pending_kept":db.patch_pending(app.CONN,"hermes")}
+# A check older than the basis fields: nothing to compare, so not validated.
+ingest("legacy", {"security":0,"other":3,"checked_at":now-60,"source":"apt","audit":"ok","packages":""})
+out["server"]["legacy"]=summ("legacy",patch_security=0,patch_other=3,patch_checked_at=now-60,patch_source="apt",patch_audit="ok")
+ingest("f14", {"security":8,"other":24,"checked_at":now-60,"source":"pkg-audit+freebsd-update","audit":"ok",
+               "packages":"a, b","other_basis":"catalog",**out["solver"]["held"],
+               "index_refresh":"failed","index_refreshed_at":now-207*3600,"feed_refresh":"ok","feed_refreshed_at":now-60})
+out["server"]["f14"]=summ("f14",patch_security=8,patch_other=24,patch_checked_at=now-60,patch_source="pkg-audit+freebsd-update",patch_audit="ok")
+ingest("f15", {"security":0,"other":1,"checked_at":now-60,"source":"pkg-audit","audit":"ok","packages":"",
+               "other_basis":"catalog",**out["solver"]["held_none"]})
+out["server"]["f15"]=summ("f15",patch_security=0,patch_other=1,patch_checked_at=now-60,patch_source="pkg-audit",patch_audit="ok")
+ingest("f15fail", {"security":0,"other":1,"checked_at":now-60,"source":"pkg-audit","audit":"ok","packages":"",
+                   "other_basis":"catalog","solver_status":"failed"})
+out["server"]["f15fail"]=summ("f15fail",patch_security=0,patch_other=1,patch_checked_at=now-60,patch_source="pkg-audit",patch_audit="ok")
+nb=json.loads("{"+'"refreshes":2,"refresh_names":"p5-Email-Valid-1.204nb3, p5-MailTools-2.22nb2","upgrade_names":"p5-Net-DNS-1.58","plan_installs":0,"plan_removals":0'+"}")
+ingest("nb", {"security":1,"other":1,"checked_at":now-60,"source":"pkg_admin-audit","audit":"ok","packages":"perl-5.44.0nb2","other_basis":"solver",**nb})
+out["server"]["nb"]=summ("nb",patch_security=1,patch_other=1,patch_checked_at=now-60,patch_source="pkg_admin-audit",patch_audit="ok")
+ingest("nbref", {"security":0,"other":0,"checked_at":now-60,"source":"pkg_admin-audit","audit":"ok","packages":"","other_basis":"solver",**dict(nb,upgrade_names="")})
+out["server"]["nbref"]=summ("nbref",patch_security=0,patch_other=0,patch_checked_at=now-60,patch_source="pkg_admin-audit",patch_audit="ok")
+for name,sec,pk,st in (("plex",17,"a","plex"),("ff",1,"","fastfetch")):
+    s=out["staged"][st]
+    ingest(name, {"security":sec,"other":0,"checked_at":now-60,"source":"pkg-audit+freebsd-update","audit":"ok",
+                  "packages":pk,**{k:v for k,v in s.items() if k!="id"}})
+    out["server"][name]=summ(name,patch_security=sec,patch_other=0,patch_checked_at=now-60,patch_source="pkg-audit+freebsd-update",patch_audit="ok")
+cov={}
+for name,src,audit,sec,oth,os_ in (("midnight","mport-audit","failed",None,0,"MidnightBSD 4.0"),
+                                   ("openbsd","syspatch","ok",0,1,"OpenBSD 8.0"),
+                                   ("netbsd","pkg_admin-audit","ok",1,1,"NetBSD 11.0"),
+                                   ("alpine","apk","unsupported",None,10,"Alpine 3.23"),
+                                   ("mac","softwareupdate+brew","ok",0,4,"macOS 26"),
+                                   ("dfly","pkg-audit","ok",2,0,"DragonFly 6.4"),
+                                   ("mystery","made-up","ok",0,0,None)):
+    cov[name]=summ(name,patch_security=sec,patch_other=oth,patch_checked_at=now-60,patch_source=src,patch_audit=audit,os=os_)
+cov["truenas_never"]=summ("tn",patch_source="truenas-update")
+out["coverage"]=cov
+js=r"""
+var r=require(process.argv[1]+'/tests/js/render.js'), c=r.ctx, cs=JSON.parse(process.argv[2]), o={};
+for (var k in cs) o[k]={text:c.patchText(cs[k]), title:c.patchTitle(cs[k])};
+console.log(JSON.stringify(o));
+"""
+ui=subprocess.run(["node","-e",js,root,json.dumps(out["server"])],capture_output=True,text=True)
+out["ui"]=json.loads(ui.stdout) if ui.stdout else {"err":ui.stderr}
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "the check fingerprints each path, an absent one as -" \
+        "a,b=d['fingerprint']; assert a.endswith('/status=1000.2') and b.split(' ')[1].endswith('/absent=-') and '/lists=2000.' in b, d['fingerprint']" "$J"
+  for FAM in linux bsd; do
+    check "[$FAM] an unchanged basis says so, explicitly" \
+          "assert d['$FAM']['unchanged']=='', d['$FAM']" "$J"
+    check "[$FAM] an install after the check marks it, then an index refresh too" \
+          "x=d['$FAM']; assert x['installed']=='installed' and x['both']=='installed,index', x" "$J"
+    check "[$FAM] a moved basis starts one no-network recheck, never from --print, not twice in ten minutes" \
+          "x=d['$FAM']; assert not x['ran_from_print'] and len(x['ran'])==1 and x['ran'][0].startswith('no no '), x" "$J"
+    check "[$FAM] a state file with no basis is passed through untouched" \
+          "x=d['$FAM']['legacy']; assert 'basis_changed' not in x and x['other']==0, x" "$J"
+  done
+  check "apt: the solver's 4 -updates upgrades, not the 11 deferred to phasing" \
+        "assert d['apt_phased']==['0','4'], d['apt_phased']" "$J"
+  check "an invalidated answer is unknown, says what moved, and keeps its findings as history" \
+        "x=d['server']['inv']; assert x['status']=='unknown' and x['freshness']=='invalidated' and x['unknown_reason']=='invalidated' and x['assessment']['invalidated_by']==['installed'] and x['last_known']['security']==2 and x['entries']==[], x" "$J"
+  check "its stale names are not re-asserted as the pending list" \
+        "assert d['server']['pending_kept']==['libcups2t64','patch'], d['server']['pending_kept']" "$J"
+  check "an unchanged answer stays current and says it was validated" \
+        "x=d['server']['ok']; assert x['status']=='security' and x['freshness']=='current' and x['assessment']['validated'] is True, x" "$J"
+  check "a check with no basis is not called validated" \
+        "x=d['server']['legacy']; assert x['assessment']['validated'] is None and x['freshness']=='current' and x['inputs']=={} and x['plan'] is None, x" "$J"
+  check "the card says the answer is outdated, and by what" \
+        "x=d['ui']['inv']; assert x['text']=='changed since check · last 2 security' and 'installed packages changed since it ran' in x['title'], x" "$J"
+  check "pkg's solver: 23 of 24 held back by one, named" \
+        "x=d['solver']['held']; assert x['solver_status']=='ok' and x['solver_upgrades']==23 and x['held_back']=='libdatachannel-0.25.0', x" "$J"
+  check "and 0 of 1 is a solver zero, sndio held" \
+        "x=d['solver']['held_none']; assert x['solver_upgrades']==0 and x['held_back']=='sndio-1.11.0', x" "$J"
+  check "a clean dry run is zero; a locked or contradictory one is failed, never zero" \
+        "s=d['solver']; assert s['none']['solver_upgrades']==0 and s['failed']=={'solver_status':'failed'} and s['contradicts']=={'solver_status':'failed'}, s" "$J"
+  check "the card shows both counts, the tooltip the basis and the held package" \
+        "u=d['ui']; assert u['f14']['text']=='8 security' and u['f15']['text']=='1 update (0 installable)' and 'holding back sndio-1.11.0' in u['f15']['title'] and 'installability not assessed' in u['f15']['title'], u['f15']" "$J"
+  check "a failed solver leaves the catalogue count and says installability is unknown" \
+        "x=d['server']['f15fail']; assert x['other']==1 and x['plan']['solver']['upgrades'] is None and 'installable count unknown' in d['ui']['f15fail']['title'], x['plan']" "$J"
+  check "pkgin's refreshes ride beside the upgrade, named, never as security" \
+        "x=d['server']['nb']; p=x['plan']; assert p['upgrades']==1 and p['refreshes']==2 and p['refresh_names']==['p5-Email-Valid-1.204nb3','p5-MailTools-2.22nb2'] and [e['package'] for e in x['entries']]==['perl-5.44.0nb2'], x" "$J"
+  check "a refresh-only plan is visible on the card" \
+        "assert d['ui']['nbref']['text']=='no upgrades · 2 refreshes', d['ui']['nbref']" "$J"
+  check "each input's currency is its own: a failed catalogue beside a fresh feed" \
+        "i=d['server']['f14']['inputs']; assert i['index']['refresh']=='failed' and i['index']['age_seconds']>=207*3600 and i['security_feed']['refresh']=='ok', i" "$J"
+  check "a source-only stage: 81 paths under /usr/src, identified" \
+        "x=d['staged']['fastfetch']; assert (x['staged_status'],x['staged_paths'],x['staged_src'],x['staged_config'],x['staged_runtime'])==('ok',81,81,0,0) and x['id']=='0a1b2c3d4e5f', x" "$J"
+  check "plexserver's: 117 source and the two sshd_config copies as config" \
+        "x=d['staged']['plex']; assert (x['staged_paths'],x['staged_src'],x['staged_config'],x['staged_runtime'])==(119,117,2,0), x" "$J"
+  check "a stage that cannot be read is unreadable, and still counted" \
+        "assert d['staged']['missing']=={'id':'','staged_status':'unreadable'}, d['staged']['missing']" "$J"
+  check "17 security with a stage reads as 16 packages and a stage, not 17" \
+        "u=d['ui']; s=d['server']['plex']['staged']; assert u['plex']['text']=='16 security + base stage' and u['ff']['text']=='base update staged' and s['vulnerable_packages']==16 and s['reconciled'] is False and 'not a vulnerable package' in u['plex']['title'], (u['plex'],s)" "$J"
+  check "coverage: MidnightBSD's failed feed is a failed supported audit, not unsupported" \
+        "c=d['coverage']['midnight']; assert c['status']=='unknown' and c['coverage']['domains']['packages']=={'capability':'supported','method':'mport audit against the online MidnightBSD feed','outcome':'failed'}, c['coverage']" "$J"
+  check "coverage: OpenBSD's zero is base errata only; NetBSD's packages say nothing of base" \
+        "o=d['coverage']['openbsd']['coverage']['domains']; n=d['coverage']['netbsd']['coverage']['domains']; assert o['packages']['capability']=='availability' and o['base']['outcome']=='assessed' and n['base']['capability']=='unsupported' and n['packages']['outcome']=='assessed', (o,n)" "$J"
+  check "coverage: Alpine, Homebrew and DragonFly base are not security-assessed" \
+        "c=d['coverage']; assert c['alpine']['coverage']['domains']['packages']['outcome']=='not_assessed' or c['alpine']['coverage']['domains']['packages']['outcome']=='availability_only'; assert c['mac']['coverage']['domains']['packages']['capability']=='availability' and c['dfly']['coverage']['domains']['base']['capability']=='unsupported', c" "$J"
+  check "coverage: an unknown source is unknown everywhere; a never-run appliance is never" \
+        "c=d['coverage']; assert all(v['capability']=='unknown' for v in c['mystery']['coverage']['domains'].values()) and c['truenas_never']['coverage']['domains']['firmware']['outcome']=='never' and c['truenas_never']['coverage']['reboot']=='unknown', c['truenas_never']" "$J"
+  fi
+fi
+
 if want patches-statefile; then
   echo "patches-statefile (a truncated state file must not become a bad reading)"
   TMPD=$(mktemp -d)

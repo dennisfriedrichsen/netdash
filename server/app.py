@@ -880,6 +880,8 @@ def patch_summary(sample, now):
         "inputs": patch_inputs(meta, now),
         "plan": patch_plan(meta, oth),
         "staged": patch_staged(meta, sec),
+        "coverage": patch_coverage(sample.get("patch_source"), audit, reboot,
+                                   freshness, sample.get("os")),
     }
 
 
@@ -972,6 +974,102 @@ def patch_staged(meta, sec):
         "vulnerable_packages": (sec - 1) if isinstance(sec, int) and sec >= 1 else None,
         "reconciled": False,
     }
+
+
+# What each patch source can assess, per domain. "supported": the source
+# classifies security there; "partial": it answers part of the question;
+# "availability": it can say an update exists, not whether it is a security
+# one; "unsupported": it does not look; "included": covered by the package
+# domain because the distribution ships it as packages. Taken from what each
+# check actually runs -- see PATCH-CHECKS.md -- and deliberately narrow: a
+# clean answer in one domain says nothing about another (issue #64).
+_LINUX_PKG = {"base": ("included", None), "kernel": ("included", None),
+              "firmware": ("unsupported", None)}
+PATCH_COVERAGE = {
+    "apt": dict(_LINUX_PKG, packages=("supported", "apt -security pocket of pending upgrades")),
+    "dnf": dict(_LINUX_PKG, packages=("supported", "dnf updateinfo security advisories")),
+    "dnf5": dict(_LINUX_PKG, packages=("supported", "dnf updateinfo security advisories")),
+    "zypper-patches": dict(_LINUX_PKG, packages=("supported", "zypper security patches (counted, not named)")),
+    "zypper-rolling": dict(_LINUX_PKG, packages=("availability", "zypper list-updates; rolling releases publish no patch metadata")),
+    "pacman": dict(_LINUX_PKG, packages=("availability", "checkupdates; no arch-audit installed")),
+    "pacman+arch-audit": dict(_LINUX_PKG, packages=("partial", "arch-audit: advisories with a fix available")),
+    "apk": dict(_LINUX_PKG, packages=("availability", "apk upgradable list; Alpine secdb is not consulted")),
+    "slackpkg": dict(_LINUX_PKG, packages=("supported", "ChangeLog security-fix marks on pending packages")),
+    "pkg-audit": {"packages": ("supported", "pkg audit against VuXML"),
+                  "base": ("unknown", "no base-system check ran"), "kernel": ("unknown", None),
+                  "firmware": ("unsupported", None)},
+    "pkg-audit+freebsd-update": {"packages": ("supported", "pkg audit against VuXML"),
+                                 "base": ("supported", "freebsd-update staged updates"),
+                                 "kernel": ("supported", "freebsd-update staged updates"),
+                                 "firmware": ("unsupported", None)},
+    "pkg-audit-pkgbase": {"packages": ("supported", "pkg audit against VuXML"),
+                          "base": ("supported", "pending base-release package upgrades"),
+                          "kernel": ("supported", "pending base-release package upgrades"),
+                          "firmware": ("unsupported", None)},
+    "pkg_admin-audit": {"packages": ("supported", "pkg_admin audit against pkg-vulnerabilities"),
+                        "base": ("unsupported", "NetBSD ships no binary base patch mechanism"),
+                        "kernel": ("unsupported", None), "firmware": ("unsupported", None)},
+    "mport-audit": {"packages": ("supported", "mport audit against the online MidnightBSD feed"),
+                    "base": ("unsupported", None), "kernel": ("unsupported", None),
+                    "firmware": ("unsupported", None)},
+    "syspatch": {"packages": ("availability", "pkg_add -u -n; packages carry no security classification"),
+                 "base": ("supported", "syspatch errata"), "kernel": ("supported", "syspatch errata"),
+                 "firmware": ("unsupported", None)},
+    "softwareupdate": {"packages": ("unsupported", None),
+                       "base": ("partial", "Apple's recommended-update classification, not a CVE audit"),
+                       "kernel": ("included", None), "firmware": ("partial", "Apple's recommended-update classification")},
+    "softwareupdate+brew": {"packages": ("availability", "brew outdated; Homebrew publishes no security classification"),
+                            "base": ("partial", "Apple's recommended-update classification, not a CVE audit"),
+                            "kernel": ("included", None), "firmware": ("partial", "Apple's recommended-update classification")},
+    "ips-update": {"packages": ("availability", "pkg update -n; IPS publishes no security classification"),
+                   "base": ("included", None), "kernel": ("included", None), "firmware": ("unsupported", None)},
+    "truenas-update": {"packages": ("unsupported", None), "base": ("included", None), "kernel": ("included", None),
+                       "firmware": ("availability", "appliance update availability, not a security classification")},
+    "hubitat-cloud": {"packages": ("unsupported", None), "base": ("unsupported", None), "kernel": ("unsupported", None),
+                      "firmware": ("availability", "hub firmware availability, not a security classification")},
+    "unifi-controller": {"packages": ("unsupported", None), "base": ("unsupported", None), "kernel": ("unsupported", None),
+                         "firmware": ("availability", "controller firmware availability, not a security classification")},
+}
+
+
+def patch_coverage(source, audit, reboot, freshness, os_name=None):
+    """Per domain: whether the source can assess it, and whether it did.
+
+    Capability and outcome are separate on purpose: a domain can be supported
+    and have failed this time (MidnightBSD's feed), be unsupported rather than
+    failed (Alpine), or be answered only in part (OpenBSD's syspatch covers
+    base errata, never packages). None of it is a compliance claim. A source
+    this server does not know is "unknown" everywhere -- not assumed covered.
+    """
+    table = PATCH_COVERAGE.get(source or "")
+    if source == "pkg-audit" and "dragonfly" in (os_name or "").lower():
+        table = dict(table, base=("unsupported", "DragonFly ships no binary base patch mechanism"),
+                     kernel=("unsupported", None))
+    if table is None:
+        return {"version": 1, "source": source, "domains": {
+            d: {"capability": "unknown", "method": None, "outcome": "unknown"}
+            for d in ("packages", "base", "kernel", "firmware")},
+            "reboot": "determined" if reboot is not None else "unknown"}
+    domains = {}
+    for d in ("packages", "base", "kernel", "firmware"):
+        cap, method = table.get(d, ("unknown", None))
+        if cap in ("unsupported", "unknown", "included"):
+            outcome = "not_assessed" if cap != "included" else "via_packages"
+        elif freshness != "current":
+            # never / stale / predates_boot / invalidated: not this answer.
+            outcome = freshness
+        elif cap in ("supported", "partial") and d == "packages" and audit == "failed":
+            outcome = "failed"
+        elif cap in ("supported", "partial") and d == "packages" and audit == "partial":
+            outcome = "failed"
+        elif cap == "availability":
+            outcome = "availability_only"
+        else:
+            outcome = "assessed"
+        domains[d] = {"capability": cap, "method": method, "outcome": outcome}
+    return {"version": 1, "source": source, "domains": domains,
+            # Whether this host can say if a reboot is pending at all.
+            "reboot": "determined" if reboot is not None else "unknown"}
 
 
 def eol_for(sample):
