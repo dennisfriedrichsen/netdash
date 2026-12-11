@@ -164,9 +164,16 @@ function patchText(p) {
   var shown = patchShown(p);
   if (shown === 'security') return p.security + ' security';
   if (shown === 'reboot') return 'reboot required';
+  var plan = p.plan || {};
   if (p.status === 'updates') {
     var n = p.other || 0;
-    return n + ' update' + (n === 1 ? '' : 's');
+    var t = n + ' update' + (n === 1 ? '' : 's');
+    /* The catalogue count beside the solver's, when they differ: 24 older
+       packages of which the solver would upgrade 23 (issue #59). */
+    var sv = plan.solver;
+    if (sv && sv.status === 'ok' && sv.upgrades !== null && sv.upgrades !== undefined &&
+        sv.upgrades !== n) t += ' (' + sv.upgrades + ' installable)';
+    return t;
   }
   if (p.status === 'ok') return 'up to date';
   /* Very different unknowns, and the difference is the whole point: one host
@@ -288,6 +295,26 @@ function invalidatedBy(p) {
    Every one is absent from an older check and then says nothing. */
 function patchMoreBits(p) {
   var out = [];
+  var plan = p.plan;
+  if (plan) {
+    if (plan.basis === 'catalog') {
+      out.push('update count: installed packages older than the repository\u2019s ' +
+               'version (installability not assessed by that count)');
+    }
+    var sv = plan.solver;
+    if (sv) {
+      if (sv.status === 'ok') {
+        out.push('the dependency solver would upgrade ' + sv.upgrades +
+                 (sv.held_back && sv.held_back.length
+                   ? ', holding back ' + sv.held_back.join(', ') : '') +
+                 (sv.installs ? ', install ' + sv.installs + ' new' : '') +
+                 (sv.reinstalls ? ', reinstall ' + sv.reinstalls : '') +
+                 (sv.removals ? ', remove ' + sv.removals : ''));
+      } else {
+        out.push('the dependency solver could not be asked — installable count unknown');
+      }
+    }
+  }
   var inp = p.inputs || {};
   [['index', 'package index'], ['security_feed', 'vulnerability feed']].forEach(function (kv) {
     var i = inp[kv[0]];

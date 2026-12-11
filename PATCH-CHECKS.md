@@ -941,6 +941,8 @@ says *not reported* — never *validated*, *current* or *assessed*.
 | `basis_changed` | collector | `""` when every recorded path is as it was, else `installed`, `index` or both |
 | `index_refresh`, `feed_refresh` | check | this run's refresh of the package catalogue / the vulnerability feed: `ok`, `failed`, `off` (`NETDASH_PATCH_REFRESH=no`) or `none` (not attempted) |
 | `index_refreshed_at`, `feed_refreshed_at` | check | the last refresh *seen to succeed*, carried forward from the previous state file; never a file's mtime |
+| `other_basis` | check | what `other` counts: `catalog` (installed older than the repository; installability not assessed) or `solver` (what an upgrade would do) |
+| `solver_status`, `solver_upgrades`, `held_back`, `plan_installs`, `plan_removals`, `refreshes` | FreeBSD, DragonFly | `pkg -o REPO_AUTOUPDATE=false upgrade -n` beside the catalogue count; a failed or unreadable dry run is `failed`, never zero |
 
 **A moved basis invalidates the answer.** The collector re-stats the recorded
 paths every run. When either has moved, the server reports `freshness:
@@ -978,6 +980,11 @@ The server adds:
 - `inputs`: per input (`index`, `security_feed`) the refresh result and when
   it was last confirmed current. dragonflybsd6dot4dot0's feed was two hours
   old while its catalogue was 515 (issue #61); one `checked_at` cannot say both.
+- `plan`: what `other` counts and the solver's view. freebsd14dot4package
+  had 24 older packages and a solver that would upgrade 23, holding
+  libdatachannel back (issue #59): the card reads *24 updates (23
+  installable)*. NetBSD's refreshes ride here, never in `security`
+  (issue #60).
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know

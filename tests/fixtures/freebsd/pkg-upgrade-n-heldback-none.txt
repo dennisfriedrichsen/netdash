@@ -1,0 +1,5 @@
+Checking for upgrades (2 candidates): .. done
+Processing candidates (2 candidates): .. done
+sndio-1.11.0 is held back to solve the problem
+Checking integrity... done (0 conflicting)
+Your packages are up to date.

@@ -1,0 +1,33 @@
+Checking for upgrades (24 candidates): .......... done
+Processing candidates (24 candidates): .......... done
+libdatachannel-0.25.0 is held back to solve the problem
+The following 23 package(s) will be affected (of 0 checked):
+
+Installed packages to be UPGRADED:
+	curl: 8.17.0 -> 8.19.0
+	expat: 2.7.1 -> 2.7.3
+	ffmpeg: 6.1.2_10,1 -> 6.1.3,1
+	gettext-runtime: 0.23.1 -> 0.26
+	glib: 2.84.4,2 -> 2.86.1,2
+	gnutls: 3.8.10 -> 3.8.11
+	icu: 76.1,1 -> 77.1,1
+	libgcrypt: 1.11.1 -> 1.11.2
+	libnghttp2: 1.66.0 -> 1.68.0
+	libssh2: 1.11.1,3 -> 1.11.1_1,3
+	libxml2: 2.14.5 -> 2.14.6
+	libxslt: 1.1.43_1 -> 1.1.43_2
+	lua54: 5.4.7 -> 5.4.8
+	nettle: 3.10.1 -> 3.10.2
+	node22: 22.19.0 -> 22.21.1
+	openldap26-client: 2.6.10 -> 2.6.10_1
+	openssl35: 3.5.3 -> 3.5.4
+	perl5: 5.40.2_1 -> 5.40.3
+	png: 1.6.50 -> 1.6.51
+	python311: 3.11.13 -> 3.11.14
+	sqlite3: 3.50.4,1 -> 3.50.4_1,1
+	tiff: 4.7.0_1 -> 4.7.1
+	zstd: 1.5.7 -> 1.5.7_1
+
+Number of packages to be upgraded: 23
+
+187 MiB to be downloaded.

@@ -878,6 +878,7 @@ def patch_summary(sample, now):
             "invalidated_by": changed,
         },
         "inputs": patch_inputs(meta, now),
+        "plan": patch_plan(meta, oth),
     }
 
 
@@ -902,6 +903,43 @@ def patch_inputs(meta, now):
             "confirmed_at": at,
             "age_seconds": int(now - at) if at else None,
         }
+    return out
+
+
+def patch_plan(meta, oth):
+    """What `other` counts, and what a solver would do beside it.
+
+    The catalogue count and the solver's are different questions: on
+    freebsd14dot4package 24 installed packages were older than the repository
+    and pkg's solver would upgrade 23, holding libdatachannel back (issue #59);
+    pkgin on NetBSD proposed one upgrade and two same-version refreshes, and
+    `other` said 1 (issue #60). Neither count is redefined here -- `other`
+    keeps its meaning -- this says which one it is and adds the rest.
+    """
+    basis = meta.get("other_basis")
+    if not basis and "solver_status" not in meta and "refreshes" not in meta:
+        return None
+    split = lambda v: db.split_packages(v) if v else []
+    solver = None
+    if "solver_status" in meta:
+        ok = meta.get("solver_status") == "ok"
+        solver = {
+            "status": meta.get("solver_status"),
+            # Null unless the solver answered: a failed dry run is not zero.
+            "upgrades": meta.get("solver_upgrades") if ok else None,
+            "held_back": split(meta.get("held_back")) if ok else [],
+            "installs": meta.get("plan_installs") if ok else None,
+            "removals": meta.get("plan_removals") if ok else None,
+            "reinstalls": meta.get("refreshes") if ok else None,
+        }
+    out = {"basis": basis or "unknown", "solver": solver}
+    if "refreshes" in meta and solver is None:
+        out["upgrades"] = oth
+        out["upgrade_names"] = split(meta.get("upgrade_names"))
+        out["refreshes"] = meta.get("refreshes")
+        out["refresh_names"] = split(meta.get("refresh_names"))
+        out["installs"] = meta.get("plan_installs")
+        out["removals"] = meta.get("plan_removals")
     return out
 
 

@@ -212,6 +212,7 @@ def patches_brief(p):
         "inputs": {k: _drop_none({"refresh": v.get("refresh"),
                                   "confirmed": iso(v.get("confirmed_at"))})
                    for k, v in (p.get("inputs") or {}).items()} or None,
+        "plan": p.get("plan") or None,
     })
 
 

@@ -285,6 +285,7 @@ refresh_result() { # rc -> ok|failed|off
 carry() { # result field -> now when ok, else the previous success
   if [ "$1" = ok ]; then echo "$NOW"; else prev_field "$2"; fi
 }
+OTHER_BASIS=""
 EXTRA_JSON=""
 
 # Names of the security-relevant items -- every one of them, uncapped. An
@@ -322,6 +323,47 @@ pkg_add_upgrades() {
     END { print n + 0 }'
 }
 
+# pkg's dry-run solver, beside the catalogue count. REPO_AUTOUPDATE=false so
+# it reads the catalogues already on disk and fetches nothing; -n so it
+# changes nothing. Its answer is read from the transaction it prints:
+#   Installed packages to be UPGRADED:
+#   	curl: 8.17.0 -> 8.19.0
+#   New packages to be INSTALLED: / to be REINSTALLED: / to be REMOVED:
+#   Number of packages to be upgraded: 23
+# or "Your packages are up to date." A candidate the solver declined is named
+#   libdatachannel-0.25.0 is held back to solve the problem
+# Base packages are left out of the upgrade count on a pkgbase host, as they
+# are out of `other` there. Anything it cannot read -- a failure, a lock, a
+# summary that disagrees with the lines -- leaves the solver "failed", never
+# zero, and the catalogue count stands as it was.
+pkg_solver() {
+  SRC_RC=0
+  SOUT=$(pkg -o REPO_AUTOUPDATE=false upgrade -n </dev/null 2>&1) || SRC_RC=$?
+  set -- $(printf '%s\n' "$SOUT" | awk '
+    /^[A-Za-z].*to be [A-Z]+:$/ { sec = $NF; next }
+    /^$/ { sec = ""; next }
+    sec == "UPGRADED:"    && /^[ \t]/ { u++; n = $1; sub(/:$/, "", n); if (n !~ /^FreeBSD-/) uo++ }
+    sec == "INSTALLED:"   && /^[ \t]/ { i++ }
+    sec == "REINSTALLED:" && /^[ \t]/ { r++ }
+    sec == "REMOVED:"     && /^[ \t]/ { d++ }
+    /^Number of packages to be upgraded: / { su = $NF }
+    /Your packages are up to date/ { clean = 1 }
+    END { printf "%d %d %d %d %d %s %d\n", u, uo, i, r, d, (su == "" ? "x" : su), clean }')
+  if [ "$SRC_RC" -gt 1 ]; then
+    EXTRA_JSON="$EXTRA_JSON,\"solver_status\":\"failed\""
+  elif [ "$7" -eq 1 ] && [ "$1" -eq 0 ]; then
+    EXTRA_JSON="$EXTRA_JSON,\"solver_status\":\"ok\",\"solver_upgrades\":0,\"plan_installs\":0,\"plan_removals\":0,\"refreshes\":0"
+  elif [ "$6" != x ] && [ "$6" -eq "$1" ]; then
+    EXTRA_JSON="$EXTRA_JSON,\"solver_status\":\"ok\",\"solver_upgrades\":$2,\"plan_installs\":$3,\"plan_removals\":$5,\"refreshes\":$4"
+  else
+    EXTRA_JSON="$EXTRA_JSON,\"solver_status\":\"failed\""
+    return 0
+  fi
+  case "$EXTRA_JSON" in *'"solver_status":"ok"'*)
+    HELD=$(printf '%s\n' "$SOUT" | awk '/ is held back/ { print $1 }' | join_names)
+    EXTRA_JSON="$EXTRA_JSON,\"held_back\":\"$HELD\"" ;;
+  esac
+}
 case "$OSNAME" in
 FreeBSD|DragonFly)
   SRC=pkg-audit
@@ -425,6 +467,15 @@ FreeBSD|DragonFly)
   else
     PKGVER=""
   fi
+  # That is the catalogue's answer: installed older than the repository. It
+  # is not what an upgrade would do. pkg's solver can hold a candidate back
+  # to keep dependencies whole -- freebsd14dot4package had 24 older packages
+  # and its solver would upgrade 23, holding libdatachannel; on
+  # freebsd15dot1package it was 1 and 0, sndio held (issue #59). So the
+  # solver is asked too, as a dry run against the catalogues on disk, and its
+  # answer reported beside the count rather than replacing it.
+  OTHER_BASIS=catalog
+  [ -n "$PKGVER" ] && pkg_solver
 
   if [ "$FETCHED" -eq 1 ]; then
     CHECKED=$NOW
@@ -799,6 +850,7 @@ if [ -n "$INST_PATHS$IDX_PATHS" ] &&
 fi
 [ -n "$FEED_REFRESH" ] && EXTRA_JSON="$EXTRA_JSON,\"feed_refresh\":\"$FEED_REFRESH\",\"feed_refreshed_at\":${FEED_AT:-null}"
 [ -n "$INDEX_REFRESH" ] && EXTRA_JSON="$EXTRA_JSON,\"index_refresh\":\"$INDEX_REFRESH\",\"index_refreshed_at\":${INDEX_AT:-null}"
+[ -n "$OTHER_BASIS" ] && [ "$OTH" != null ] && EXTRA_JSON="$EXTRA_JSON,\"other_basis\":\"$OTHER_BASIS\""
 
 JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"%s}' \
   "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}" "$NETDASH_VERSION" "$CHECKER_SHA" \
