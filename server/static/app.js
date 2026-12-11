@@ -248,6 +248,7 @@ function patchTitle(p) {
   }
   if (p.source) bits.push('via ' + p.source);
   if (p.detail) bits.push(p.detail);
+  patchMoreBits(p).forEach(function (b) { bits.push(b); });
   if (p.acknowledged) {
     bits.push('acknowledged ' + fmtAge(Math.floor(Date.now() / 1000) - p.acked_at));
   } else if (p.acked_count) {
@@ -279,6 +280,26 @@ function invalidatedBy(p) {
     return w === 'installed' ? 'installed packages' : w === 'index' ? 'package indexes' : w;
   });
   return words.length ? words.join(' and ') : 'packages';
+}
+
+/* What the answer rests on, for the tooltip: the solver beside the catalogue,
+   pkgin's refreshes, a staged base update's contents, when each input was last
+   confirmed current, and which parts of the system the check covers at all.
+   Every one is absent from an older check and then says nothing. */
+function patchMoreBits(p) {
+  var out = [];
+  var inp = p.inputs || {};
+  [['index', 'package index'], ['security_feed', 'vulnerability feed']].forEach(function (kv) {
+    var i = inp[kv[0]];
+    if (!i) return;
+    var when = i.confirmed_at ? 'last confirmed current ' + fmtAge(i.age_seconds) + ' ago'
+                              : 'never confirmed current by this check';
+    var how = i.refresh === 'failed' ? 'refresh failed this run; ' + when
+            : i.refresh === 'off' ? 'refresh turned off; ' + when
+            : i.refresh === 'none' ? 'not refreshed by the check; ' + when : when;
+    out.push(kv[1] + ': ' + how);
+  });
+  return out;
 }
 
 function patchRow(p) {
@@ -1985,6 +2006,7 @@ function renderDetail(host, data, range) {
         'updates are installed but not running until this host reboots'));
     }
     if (pp.detail) p4.appendChild(el('div', 'sub', pp.detail));
+    patchMoreBits(pp).forEach(function (b) { p4.appendChild(el('div', 'sub', b)); });
   } else {
     p4.appendChild(el('div', 'sub',
       'No patch check has run on this host yet — run netdash-patchcheck.'));

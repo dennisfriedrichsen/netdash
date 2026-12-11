@@ -274,6 +274,17 @@ snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(fingerprint $IDX_PATHS
 prev_field() {
   sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" "$STATE" 2>/dev/null | head -1
 }
+# Per input, this run's refresh outcome and the last refresh known to have
+# succeeded (issue #61): ok / failed / off (NETDASH_PATCH_REFRESH=no) / none.
+# A success is carried forward from the previous state file until a newer
+# one; a file's mtime is never recorded as one.
+FEED_REFRESH=""; FEED_AT=""; INDEX_REFRESH=""; INDEX_AT=""
+refresh_result() { # rc -> ok|failed|off
+  if [ "$REFRESH" != yes ]; then echo off; elif [ "$1" -eq 0 ]; then echo ok; else echo failed; fi
+}
+carry() { # result field -> now when ok, else the previous success
+  if [ "$1" = ok ]; then echo "$NOW"; else prev_field "$2"; fi
+}
 EXTRA_JSON=""
 
 # Names of the security-relevant items -- every one of them, uncapped. An
@@ -332,12 +343,17 @@ FreeBSD|DragonFly)
   # one -- and on a quiet VuXML week would cross patch_stale_hours and show
   # "unknown" on a host checking daily. Any output on stderr falls back to the
   # mtime, which is the previous behaviour and errs toward unknown.
-  FETCHED=0
+  FETCHED=0; URC=1
   if [ "$REFRESH" = yes ]; then
     FERR=$(pkg audit -F -q 2>&1 >/dev/null || true)
     [ -z "$FERR" ] && FETCHED=1
-    run pkg update -q >/dev/null
+    # The catalogues are a separate input from the vulnerability feed, and
+    # their refresh can fail on its own: cerium's feed was two hours old while
+    # its base catalogue was 207 (issue #61). Its outcome was swallowed.
+    URC=0; pkg update -q >/dev/null 2>&1 || URC=$?
   fi
+  FEED_REFRESH=$(refresh_result $((1 - FETCHED))); FEED_AT=$(carry "$FEED_REFRESH" feed_refreshed_at)
+  INDEX_REFRESH=$(refresh_result "$URC"); INDEX_AT=$(carry "$INDEX_REFRESH" index_refreshed_at)
   # The catalogues in use, not every file under /var/db/pkg: an old
   # repo-Avalon.sqlite on dragonflybsd6dot4dot0 was 6,600 hours old and read
   # by nothing. A traditional host's staged base update is part of what is
@@ -414,6 +430,9 @@ FreeBSD|DragonFly)
     CHECKED=$NOW
   else
     CHECKED=$(mtime /var/db/pkg/vuln.xml)
+    # A fetch that found the feed unchanged left its mtime alone; the last
+    # one confirmed is the later and truer date.
+    [ -n "$FEED_AT" ] && [ -n "$CHECKED" ] && [ "$FEED_AT" -gt "$CHECKED" ] && CHECKED=$FEED_AT
   fi
 
   # DragonFly ships no binary base updates: base fixes come from rebuilding
@@ -602,7 +621,11 @@ NetBSD)
   # the file was simply absent). So this daily job is normally the only thing
   # that will ever populate it, which is why the fetch runs before the audit
   # rather than trusting the system to have done it.
-  [ "$REFRESH" = yes ] && run pkg_admin fetch-pkg-vulnerabilities >/dev/null
+  FRC=0
+  if [ "$REFRESH" = yes ]; then pkg_admin fetch-pkg-vulnerabilities >/dev/null 2>&1 || FRC=$?; fi
+  FEED_REFRESH=$(refresh_result "$FRC"); FEED_AT=$(carry "$FEED_REFRESH" feed_refreshed_at)
+  # pkgin's catalogue is not refreshed here; what it holds is what it holds.
+  INDEX_REFRESH=none; INDEX_AT=""
   INST_PATHS="/usr/pkg/pkgdb /var/db/pkg"
   IDX_PATHS="/var/db/pkgin/pkgin.db /usr/pkg/pkgdb/pkg-vulnerabilities /var/db/pkg/pkg-vulnerabilities"
   snap_basis
@@ -612,6 +635,7 @@ NetBSD)
   for f in /usr/pkg/pkgdb/pkg-vulnerabilities /var/db/pkg/pkg-vulnerabilities; do
     CHECKED=$(mtime "$f"); [ -n "$CHECKED" ] && break
   done
+  [ -n "$FEED_AT" ] && [ -n "$CHECKED" ] && [ "$FEED_AT" -gt "$CHECKED" ] && CHECKED=$FEED_AT
   # Checked before the audit, not after: `pkg_admin audit` against a missing
   # database prints "Cannot open ..." and exits, which counts as zero
   # vulnerabilities and is indistinguishable from a clean host. Bail with
@@ -680,6 +704,7 @@ MidnightBSD)
   # when it cannot; that is the refresh, and the index file dates it otherwise.
   FETCHED=0
   if [ "$REFRESH" = yes ] && mport index >/dev/null 2>&1; then FETCHED=1; fi
+  INDEX_REFRESH=$(refresh_result $((1 - FETCHED))); INDEX_AT=$(carry "$INDEX_REFRESH" index_refreshed_at)
   INST_PATHS="/var/db/mport/master.db"
   IDX_PATHS="/var/db/mport/index.db"
   snap_basis
@@ -772,6 +797,8 @@ if [ -n "$INST_PATHS$IDX_PATHS" ] &&
   echo "netdash-patchcheck: packages or indexes changed during the check; published as already invalidated" >&2
   DET="${DET:+$DET; }packages changed during the check"
 fi
+[ -n "$FEED_REFRESH" ] && EXTRA_JSON="$EXTRA_JSON,\"feed_refresh\":\"$FEED_REFRESH\",\"feed_refreshed_at\":${FEED_AT:-null}"
+[ -n "$INDEX_REFRESH" ] && EXTRA_JSON="$EXTRA_JSON,\"index_refresh\":\"$INDEX_REFRESH\",\"index_refreshed_at\":${INDEX_AT:-null}"
 
 JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"%s}' \
   "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "${AUDST:-failed}" "$NETDASH_VERSION" "$CHECKER_SHA" \

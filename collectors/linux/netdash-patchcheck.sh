@@ -546,10 +546,22 @@ esac
 # bring anything up to date: NETDASH_PATCH_REFRESH="no", or a refresh that
 # failed. There the counts really are as old as the cache, and dating them to it
 # lets them age into "unknown" rather than posing as current.
+#
+# A refresh this run did not make may still have been confirmed by an earlier
+# one: an index fetched and found unchanged keeps its old mtime, so the cache
+# alone would date the answer older than it is. The last confirmed refresh is
+# carried forward from the previous state file and the later of the two used.
+IDX_AT=""
+if [ "$REFRESHED" -eq 1 ]; then IDX_AT=$NOW; else IDX_AT=$(prev_field index_refreshed_at); fi
+if [ "$REFRESHED" -eq 1 ]; then INDEX_REFRESH=ok
+elif [ "$REFRESH_FAILED" -eq 1 ]; then INDEX_REFRESH=failed
+elif [ "$REFRESH" != yes ]; then INDEX_REFRESH=off
+else INDEX_REFRESH=none; fi
 if [ "$REFRESHED" -eq 1 ]; then
   CHECKED=$NOW
-elif [ -n "$META" ]; then
-  CHECKED=$META
+elif [ -n "$META$IDX_AT" ]; then
+  CHECKED=${META:-0}
+  [ -n "$IDX_AT" ] && [ "$IDX_AT" -gt "$CHECKED" ] && CHECKED=$IDX_AT
 else
   # Neither a fresh refresh nor a datable cache: leaving the previous state file
   # in place lets it age out, which beats overwriting it with a lie.
@@ -576,9 +588,9 @@ if [ -n "$INST_PATHS$IDX_PATHS" ] &&
   DET="${DET:+$DET; }packages changed during the check"
 fi
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"%s}' \
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s","index_refresh":"%s","index_refreshed_at":%s%s}' \
   "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "$AUDST" "$NETDASH_VERSION" "$CHECKER_SHA" \
-  "$NOW" "$B_INST" "$B_IDX" \
+  "$NOW" "$B_INST" "$B_IDX" "$INDEX_REFRESH" "${IDX_AT:-null}" \
   "${OTHER_BASIS:+,\"other_basis\":\"$OTHER_BASIS\"}")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi

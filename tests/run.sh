@@ -1672,7 +1672,7 @@ allc, secc = count("dnf5-check-update.txt"), count("dnf5-check-update-security.t
 # leftover on a dnf5 host and must not win over the live /var/cache/libdnf5.
 order=re.search(r"for d in ([^;]*); do\n\s*META=", src).group(1).split()
 # A successful refresh must define checked_at, before any cache-mtime fallback.
-refreshed_first = re.search(r'if \[ "\$REFRESHED" -eq 1 \]; then\n\s*CHECKED=\$NOW\nelif \[ -n "\$META" \]', src)
+refreshed_first = re.search(r'if \[ "\$REFRESHED" -eq 1 \]; then\n\s*CHECKED=\$NOW\nelif \[ -n "\$META\$IDX_AT" \]', src)
 print(json.dumps({"all": allc, "security": secc, "other": allc-secc,
                   "cache_order": order,
                   "refreshed_wins": bool(refreshed_first)}))

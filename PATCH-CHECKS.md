@@ -939,6 +939,8 @@ says *not reported* — never *validated*, *current* or *assessed*.
 | `assessed_at` | check | when the assessment ran (`checked_at` is when its metadata was last known current, and can be older) |
 | `basis_installed`, `basis_index` | check | `path=mtime.size` for the package database and for the indexes read (`-` for an absent path), taken after any refresh and before the assessment |
 | `basis_changed` | collector | `""` when every recorded path is as it was, else `installed`, `index` or both |
+| `index_refresh`, `feed_refresh` | check | this run's refresh of the package catalogue / the vulnerability feed: `ok`, `failed`, `off` (`NETDASH_PATCH_REFRESH=no`) or `none` (not attempted) |
+| `index_refreshed_at`, `feed_refreshed_at` | check | the last refresh *seen to succeed*, carried forward from the previous state file; never a file's mtime |
 
 **A moved basis invalidates the answer.** The collector re-stats the recorded
 paths every run. When either has moved, the server reports `freshness:
@@ -973,6 +975,9 @@ The server adds:
 
 - `assessment`: `assessed_at`, `validated` (true / false / null when nothing
   was recorded) and `invalidated_by`.
+- `inputs`: per input (`index`, `security_feed`) the refresh result and when
+  it was last confirmed current. dragonflybsd6dot4dot0's feed was two hours
+  old while its catalogue was 515 (issue #61); one `checked_at` cannot say both.
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know

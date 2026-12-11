@@ -877,7 +877,32 @@ def patch_summary(sample, now):
             "validated": (None if "basis_changed" not in meta else not changed),
             "invalidated_by": changed,
         },
+        "inputs": patch_inputs(meta, now),
     }
+
+
+def patch_inputs(meta, now):
+    """When each thing a check read was last confirmed current.
+
+    Kept apart because they are different inputs: dragonflybsd6dot4dot0 had a
+    vulnerability feed two hours old and a package catalogue 515 hours old
+    (issue #61), and one checked_at could only describe one of them. Only a
+    refresh the check saw succeed is a confirmation; an artifact's mtime is
+    not, so a host that never reported one is "unknown", not "stale".
+    """
+    out = {}
+    for name, key in (("index", "index"), ("security_feed", "feed")):
+        result = meta.get(key + "_refresh")
+        at = meta.get(key + "_refreshed_at")
+        if result is None and at is None:
+            continue
+        out[name] = {
+            # ok / failed / off (refresh forbidden) / none (not attempted)
+            "refresh": result or "unknown",
+            "confirmed_at": at,
+            "age_seconds": int(now - at) if at else None,
+        }
+    return out
 
 
 def eol_for(sample):

@@ -206,6 +206,12 @@ def patches_brief(p):
             "validated": (p.get("assessment") or {}).get("validated"),
             "invalidated_by": (p.get("assessment") or {}).get("invalidated_by") or None,
         }) or None,
+        # When each input was last confirmed current (issue #61), what
+        # `other` counts and what a solver would do (#59, #60), a staged base
+        # update by contents (#63), and what the check covers at all (#64).
+        "inputs": {k: _drop_none({"refresh": v.get("refresh"),
+                                  "confirmed": iso(v.get("confirmed_at"))})
+                   for k, v in (p.get("inputs") or {}).items()} or None,
     })
 
 
