@@ -60,9 +60,10 @@ is not "nothing to maintain". An away or stopped host is not a problem, but
 patch and end-of-life findings it last reported still count.
 
 History is summarised, never complete by assumption: host_detail says what
-resolution answered, how much of the window it covers, and how its averages
-are weighted. Hourly rollups give the hour a peak fell in, not its minute;
-daily disk points are each day's peak, not its reading at a moment.
+resolution answered, how much of the window it covers -- through its end, so
+a host silent for the last quarter hour is not complete -- and how its
+averages are weighted. Hourly rollups give the hour a peak fell in, not its
+minute; daily disk points are each day's peak, not its reading at a moment.
 
 A patch answer is only as good as its scope. freshness "invalidated" means
 packages or indexes changed after the check ran: its counts are last_known
@@ -500,6 +501,16 @@ def series_stats(points, key, lo_key=None, hi_key=None, n_key=None, bucket=0):
     return out
 
 
+# The longest silence between raw readings that still counts as continuous.
+# Three of the host's own intervals, so a 60-second collector is allowed a
+# missed post or two -- but never less than five minutes, and never more than
+# fifteen: inferred from a sparse series, three intervals could be an hour,
+# and two readings fifty minutes apart would certify the hour between them.
+RAW_GAP_MIN, RAW_GAP_MAX = 300, 900
+
+
+def _raw_gap_limit(typical):
+    return max(RAW_GAP_MIN, min(3 * (typical or 60), RAW_GAP_MAX))
 def history_quality(hist, resolution, minutes, now):
     """How much of the asked-for window the CPU and memory history covers.
 
@@ -507,7 +518,10 @@ def history_quality(hist, resolution, minutes, now):
     coverage -- 'full', 'partial' (folded after some of its readings were
     pruned) or unknown (written by an old server whose roller could keep just
     the tail of an hour). Raw: the span the readings cover and the silences in
-    it. `complete` is true only when nothing above says otherwise."""
+    it, the end of the window included -- the last reading being an hour old
+    is as much a silence as one in the middle (issue #57). `complete` is about
+    the global rows, any metric; `metrics` says per metric whether those rows
+    carry it. `complete` is true only when nothing above says otherwise."""
     start = now - minutes * 60
     if not hist:
         return {"resolution": resolution, "points": 0, "complete": False,
@@ -533,17 +547,39 @@ def history_quality(hist, resolution, minutes, now):
             warn.append("hours that predate coverage tracking and may hold only "
                         "part of their readings: %d" % cov["unknown"])
     else:
-        ts = [p["ts"] for p in hist]
+        # In order and once each: a duplicate is no evidence of a second
+        # reading, and a reading stamped after the window's end cannot vouch
+        # for any of it -- it is counted and reported, not used.
+        ts = sorted(set(p["ts"] for p in hist if isinstance(p.get("ts"), (int, float))))
+        future = [t for t in ts if t > now]
+        ts = [t for t in ts if t <= now]
+        if future:
+            out["points_after_window_end"] = len(future)
+            warn.append("%d readings stamped after the window's end were not used "
+                        "for coverage" % len(future))
         gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
         typical = gaps[len(gaps) // 2] if gaps else None
-        limit = max(300, 3 * (typical or 60))
+        limit = _raw_gap_limit(typical)
         silent = [(a, b) for a, b in zip(ts, ts[1:]) if b - a > limit]
-        out.update(observed_to=iso(ts[-1]), interval_seconds=typical)
-        if ts[0] - start > limit:
-            warn.append("readings start %d minutes into the window" % ((ts[0] - start) // 60))
-        if silent:
-            out["gaps"] = [{"from": iso(a), "to": iso(b)} for a, b in silent[:10]]
-            warn.append("silences longer than %d seconds: %d" % (limit, len(silent)))
+        out.update(observed_to=iso(ts[-1]) if ts else None, interval_seconds=typical,
+                   gap_tolerance_seconds=limit)
+        if len(ts) < 3:
+            out["cadence"] = "too few readings to infer an interval; a %d-second tolerance applies" % limit
+        if not ts:
+            warn.append("no readings at or before the window's end")
+        else:
+            if ts[0] - start > limit:
+                warn.append("readings start %d minutes into the window" % ((ts[0] - start) // 60))
+            if silent:
+                out["gaps"] = [{"from": iso(a), "to": iso(b)} for a, b in silent[:10]]
+                warn.append("silences longer than %d seconds: %d" % (limit, len(silent)))
+            # Measured against the server's `now`, which is the window's end,
+            # never against this process's clock.
+            tail = int(now - ts[-1])
+            out["unobserved_tail_seconds"] = tail
+            if tail > limit:
+                out["missing_tail"] = {"from": iso(ts[-1]), "to": iso(now)}
+                warn.append("no readings for the last %d seconds of the window" % tail)
     out["complete"] = not warn
     if warn:
         out["warning"] = "; ".join(warn)
