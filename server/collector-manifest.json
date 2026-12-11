@@ -8,7 +8,7 @@
   "patchcheck": {
     "bsd": "a10dd90c707039896ac308a4345f90d3c2c6cfa25ad9f935bd590909cbcc5c2f",
     "illumos": "5c4ab20eb51f769556ca550514997157bfcad8799095dadadb41b231889034cb",
-    "linux": "2f24cae0047ee3e3111d687ce998b2ad8ea6bfc4d7b490ea8975e6aa405969da",
+    "linux": "bba1fe8652c4de5bc59b52594b64ba8d14d1276104392acd8772614699afe523",
     "macos": "29efb8c1ddd98ca2780ca1328fa563b7be576fd81d9294b1d74ffb16f4dc21be"
   }
 }

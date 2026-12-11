@@ -73,6 +73,7 @@ AUDST=""
 META=""         # when the package metadata was last known current, if knowable
 REFRESHED=0     # 1 once this run has brought the metadata up to date
 REFRESH_FAILED=0
+OTHER_BASIS=""
 
 # Backends legitimately fail (no network, a repo down, a lock held by the
 # admin's own upgrade). Under `set -e` a bare failing command aborts the whole
@@ -169,6 +170,11 @@ if command -v apt-get >/dev/null 2>&1; then
   SECPKGS=$(printf '%s\n' "$UPG" | awk '
     /^Inst / { s=$0; sub(/^[^(]*\(/,"",s); if (s ~ /-security/) print $2 }' | join_names)
   AUDST=ok
+  # What a dist-upgrade would install under this host's own phasing, holds
+  # and pins -- not every candidate newer than what is installed. Ubuntu
+  # 26.04 had 15 such candidates; the solver took 4 and deferred 11 to
+  # phasing, and 4 is the answer (issue #56).
+  OTHER_BASIS=solver
   else
     AUDST=failed; DET="apt-get dist-upgrade simulation failed (exit $UPGRC); nothing counted"
   fi
@@ -570,9 +576,10 @@ if [ -n "$INST_PATHS$IDX_PATHS" ] &&
   DET="${DET:+$DET; }packages changed during the check"
 fi
 
-JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"}' \
+JSON=$(printf '{"security":%s,"other":%s,"reboot_required":%s,"checked_at":%d,"source":"%s","detail":"%s","packages":"%s","audit":"%s","checker":"%s","checker_sha256":"%s","assessed_at":%d,"basis_installed":"%s","basis_index":"%s"%s}' \
   "$SEC" "$OTH" "$REBOOT" "$CHECKED" "$SRC" "$DET" "$SECPKGS" "$AUDST" "$NETDASH_VERSION" "$CHECKER_SHA" \
-  "$NOW" "$B_INST" "$B_IDX")
+  "$NOW" "$B_INST" "$B_IDX" \
+  "${OTHER_BASIS:+,\"other_basis\":\"$OTHER_BASIS\"}")
 
 if [ "$MODE" = "--print" ]; then printf '%s\n' "$JSON"; exit 0; fi
 

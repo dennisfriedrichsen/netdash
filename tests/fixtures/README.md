@@ -63,6 +63,7 @@ numbers are untouched.
 | `freebsd/pkg-audit.txt` | FreeBSD 15.1 | `14 problem(s) in 9 package(s) found.` — the package count is the one to use |
 | `netbsd/pkg_admin-audit-nodb.txt` | NetBSD 11.0 | the same command with no database: must count zero, not one |
 | `netbsd/pkgin-upgrade-none.txt` | NetBSD 11.0 | `nothing to do.` — a real zero, not a parse failure |
+| `linux/apt-dist-upgrade-phased.txt` | composed, ubuntu26dot04server's 2026-12-11 audit capture (issue #56) | `apt-get -s dist-upgrade` selecting 4 upgrades from `-updates` and deferring 11 to phasing: Inst records with the installed version in brackets, Conf lines, the deferred list; only the four Inst lines count |
 | `macos/softwareupdate-none.txt` | macOS 26.6.2 | both streams combined: the all-clear string is what makes a zero safe to report |
 | `macos/softwareupdate-stdout-only.txt` | macOS 26.6.2 | the same command with stderr discarded — a lone banner, and not an all-clear |
 | `services/plex-identity.xml` | Plex Media Server 1.41.3 | `/identity`: one `MediaContainer` start tag, no token needed (machineIdentifier replaced) |
