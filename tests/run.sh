@@ -2111,6 +2111,246 @@ PY
   fi
 fi
 
+if want dnf-basis; then
+  # Two AlmaLinux hosts (9.9 and 10.3) published every dnf answer already
+  # invalidated: each dnf query rewrites /var/cache/dnf/expired_repos.json,
+  # which moves the cache directory the basis was taken from, and rpm's
+  # rpmdb.sqlite-shm. Neither is an input to the answer.
+  #
+  # SYNTHETIC: the trees below are built here in the layouts dnf4 (EL9/EL10)
+  # and dnf5 (Fedora 41+) keep, and the mock dnf's side effects are the ones
+  # captured live on those two hosts. No host's files are replayed; the
+  # check-update output is the real Fedora capture in fixtures/linux.
+  echo "dnf-basis (dnf's own housekeeping is not a change to what it assessed)"
+  snippet() { python3 - "$@" <<'PY'
+import json,os,re,shutil,subprocess,sys,tempfile
+root=sys.argv[1]
+tmp=tempfile.mkdtemp()
+OLD=1000000
+shim=os.path.join(tmp,"bin"); os.mkdir(shim)
+def tool(name, body):
+    with open(f"{shim}/{name}","w") as f: f.write(f"#!{sys.executable}\n"+body)
+    os.chmod(f"{shim}/{name}",0o755)
+# stat -c as GNU spells it, so this runs on any OS.
+tool("stat", r'''import os,sys
+fmt,p=sys.argv[2],sys.argv[3]
+try: st=os.stat(p)
+except OSError: sys.exit(1)
+print(fmt.replace("%Y",str(int(st.st_mtime))).replace("%s",str(st.st_size)))
+''')
+# sha256sum as GNU coreutils behaves where the host has none (macOS):
+# every readable file hashed, exit 1 if any one was not.
+if not shutil.which("sha256sum"):
+    tool("sha256sum", r'''import hashlib,sys
+rc=0
+for p in sys.argv[1:]:
+    try: print(hashlib.sha256(open(p,"rb").read()).hexdigest()+"  "+p)
+    except OSError as e: sys.stderr.write(str(e)+"\n"); rc=1
+sys.exit(rc)
+''')
+failbin=os.path.join(tmp,"failbin"); os.mkdir(failbin)
+with open(f"{failbin}/sha256sum","w") as f: f.write("#!/bin/sh\nexit 1\n")
+os.chmod(f"{failbin}/sha256sum",0o755)
+# dnf as both families are queried. Every query does what the Alma hosts'
+# did: rewrites expired_repos.json (moving the cache directory), a solv
+# cache and rpm's shared memory, and takes and drops a lock. MOCK_EFFECT
+# adds one real change, made during the security query.
+DNF=r'''import os,sys,time
+fs=os.environ["MOCK_FS"]; ver=os.environ["MOCK_VER"]; a=sys.argv[1:]
+cache=fs+("/var/cache/libdnf5" if ver=="5" else "/var/cache/dnf")
+def w(p,data,mode="w"):
+    os.makedirs(os.path.dirname(p),exist_ok=True); open(p,mode).write(data)
+def housekeeping():
+    if ver=="5":
+        for d in os.listdir(cache):
+            if os.path.isdir(f"{cache}/{d}/repodata"):
+                w(f"{cache}/{d}/solv/{d.rsplit('-',1)[0]}.solv",str(time.time()))
+                w(f"{cache}/{d}/attrs/expired","")
+    else:
+        w(f"{cache}/expired_repos.json",'["appstream-%d"]' % time.time())
+        w(f"{cache}/baseos.solv",str(time.time()))
+    w(f"{cache}/metadata_lock.pid","1"); os.remove(f"{cache}/metadata_lock.pid")
+    os.utime(cache,(OLD+7,OLD+7))
+    w(os.environ["MOCK_RPMDIR"]+"/rpmdb.sqlite-shm",str(time.time()))
+OLD=@OLD@
+eff=os.environ.get("MOCK_EFFECT","")
+if "makecache" in a:
+    if eff=="refresh": w(os.environ["MOCK_REPOMD"],open(os.environ["MOCK_REPOMD"]).read().replace("rev1","rev2"))
+    sys.exit(0)
+housekeeping()
+if "check-update" in a:
+    if "--security" in a:
+        if eff=="metadata": w(os.environ["MOCK_REPOMD"],open(os.environ["MOCK_REPOMD"]).read().replace("rev1","rev2"))
+        if eff=="wal": w(os.environ["MOCK_RPMDIR"]+"/rpmdb.sqlite-wal","frame",mode="a")
+        if eff=="repo": w(fs+"/etc/yum.repos.d/new.repo","[new]\n")
+        sys.stdout.write(open(os.environ["MOCK_FIX"]+"/dnf5-check-update-security.txt").read())
+    else:
+        sys.stdout.write(open(os.environ["MOCK_FIX"]+"/dnf5-check-update.txt").read())
+    sys.exit(100)
+sys.exit(0)
+'''.replace("@OLD@",str(OLD))
+tool("dnf",DNF); tool("dnf5",DNF)
+
+REPOMD='<?xml version="1.0"?>\n<repomd><revision>rev1</revision><data type="primary"><checksum type="sha256">%s</checksum></data></repomd>\n'
+def build(ver):
+    fs=tempfile.mkdtemp(dir=tmp)
+    def w(p,data=""):
+        os.makedirs(os.path.dirname(fs+p),exist_ok=True); open(fs+p,"w").write(data)
+    if ver=="4":   # AlmaLinux 9/10
+        for r,h in (("baseos","9b1f2e5a1c0d3e4f"),("appstream","0c1d2e3f4a5b6c7d")):
+            w(f"/var/cache/dnf/{r}-{h}/repodata/repomd.xml",REPOMD % (h*4))
+            w(f"/var/cache/dnf/{r}-{h}/repodata/{h*4}-primary.xml.gz","gz")
+            w(f"/var/cache/dnf/{r}.solv","solv"); w(f"/var/cache/dnf/{r}-updateinfo.solvx","solvx")
+        w("/var/cache/dnf/expired_repos.json","[]"); w("/var/cache/dnf/last_makecache")
+        w("/etc/yum.repos.d/almalinux-baseos.repo","[baseos]\nenabled=1\n")
+        w("/etc/yum.repos.d/almalinux-appstream.repo","[appstream]\nenabled=1\n")
+        w("/etc/dnf/dnf.conf","[main]\ngpgcheck=1\n"); os.makedirs(fs+"/etc/dnf/vars")
+        w("/etc/dnf/modules.d/nodejs.module","[nodejs]\nstate=enabled\n")
+        rpm="/var/lib/rpm"
+    else:          # Fedora 41+: /var/lib/rpm is a link into the sysimage
+        h="4a3f0e9d8c7b6a51"
+        w(f"/var/cache/libdnf5/fedora-{h}/repodata/repomd.xml",REPOMD % (h*4))
+        w(f"/var/cache/libdnf5/fedora-{h}/solv/fedora.solv","solv")
+        os.makedirs(fs+"/var/cache/dnf")    # the empty dnf4 leftover
+        w("/etc/yum.repos.d/fedora.repo","[fedora]\nenabled=1\n")
+        w("/etc/dnf/dnf.conf","[main]\n"); w("/usr/share/dnf5/libdnf.conf.d/20-fedora.conf","[main]\n")
+        rpm="/usr/lib/sysimage/rpm"
+        os.makedirs(fs+"/var/lib"); os.symlink("../../usr/lib/sysimage/rpm",fs+"/var/lib/rpm")
+    w(f"{rpm}/rpmdb.sqlite","SQLite format 3\0"+"x"*64); w(f"{rpm}/rpmdb.sqlite-shm","shm"); w(f"{rpm}/rpmdb.sqlite-wal")
+    for d,ds,fsn in os.walk(fs):
+        for n in ds+fsn: os.utime(os.path.join(d,n),(OLD,OLD),follow_symlinks=False)
+    os.utime(fs,(OLD,OLD))
+    repomd=[os.path.join(d,"repomd.xml") for d,_,f in os.walk(fs) if "repomd.xml" in f][0]
+    return {"fs":fs,"ver":ver,"rpmdir":fs+rpm,"repomd":repomd}
+
+# Both scripts' absolute dnf and rpm paths, moved under a fixture root.
+PATHS=r"(/var/cache/libdnf5|/var/cache/dnf|/var/lib/rpm|/usr/lib/sysimage/rpm|/usr/share/dnf5|/etc/dnf|/etc/yum\.repos\.d|/etc/yum|/etc/distro\.repos\.d)(?=[/\s\"'=*);]|$)"
+def remap(text, fs):
+    return re.sub(r"(?<=[\s\"'=(|])"+PATHS, lambda m: fs+m.group(1), text)
+psrc=open(f"{root}/collectors/linux/netdash-patchcheck.sh").read()
+csrc=open(f"{root}/collectors/linux/netdash-collector.sh").read()
+cblk=re.search(r"(PATCHES=null\n.*?)\n# ---- ZFS pool health", csrc, re.S).group(1)
+def env(t, extra=None, failhash=False):
+    e={"PATH":(failbin+":" if failhash else "")+shim+":/usr/bin:/bin:/usr/sbin:/sbin:"+os.path.dirname(sys.executable),
+       "MOCK_FS":t["fs"],"MOCK_VER":t["ver"],"MOCK_RPMDIR":t["rpmdir"],"MOCK_REPOMD":t["repomd"],
+       "MOCK_FIX":f"{root}/tests/fixtures/linux","NETDASH_CONF":"/dev/null","NETDASH_CHECKER_SHA":"0"}
+    e.update(extra or {}); return e
+def checker(t):
+    p=os.path.join(t["fs"],"pc.sh")
+    if not os.path.exists(p):
+        s=remap(psrc,t["fs"]).replace("if command -v apt-get >/dev/null 2>&1; then","if false; then")
+        if t["ver"]=="4": s=s.replace("command -v dnf5 >/dev/null 2>&1","false")
+        open(p,"w").write(s)
+    return p
+def check_run(t, effect="", failhash=False, mode="--print"):
+    state=os.path.join(t["fs"],"patches.json")
+    r=subprocess.run(["sh",checker(t),mode],capture_output=True,text=True,
+                     env=env(t,{"MOCK_EFFECT":effect,"NETDASH_PATCH_STATE":state},failhash))
+    try: j=json.loads(r.stdout)
+    except ValueError: j=None
+    return {"rc":r.returncode,"warned":"changed during the check" in r.stderr,"json":j,"stderr":r.stderr[-300:]}
+def collect(t, state, failhash=False, mode="--print"):
+    sp=os.path.join(t["fs"],"patches.json")
+    if state is not None: open(sp,"w").write(json.dumps(state,separators=(",",":")))
+    r=subprocess.run(["sh","-c",'MODE="$MODE"\n'+remap(cblk,t["fs"])+'\nwait\nprintf "%s" "$PATCHES"'],
+                     capture_output=True,text=True,
+                     env=env(t,{"NETDASH_PATCH_STATE":sp,"NETDASH_PATCHCHECK":checker(t),"MODE":mode},failhash))
+    try: return json.loads(r.stdout).get("basis_changed")
+    except ValueError: return "ERR "+r.stderr[-200:]
+def edit(p, old, new):
+    st=os.stat(p); s=open(p).read(); open(p,"w").write(s.replace(old,new)); os.utime(p,(st.st_atime,st.st_mtime))
+out={}
+for ver in ("4","5"):
+    t=build(ver); o={}
+    hk=check_run(t)
+    o["hk"]={"rc":hk["rc"],"warned":hk["warned"],"detail":(hk["json"] or {}).get("detail"),
+             "index":(hk["json"] or {}).get("basis_index"),"installed":(hk["json"] or {}).get("basis_installed"),
+             "stderr":hk["stderr"]}
+    pub=hk["json"]
+    # after publication: more of dnf's housekeeping, then real changes, each undone
+    subprocess.run(["dnf","-q","check-update"],env=env(t),capture_output=True)
+    subprocess.run(["dnf","-q","needs-restarting","-r"],env=env(t),capture_output=True)
+    o["after_hk"]=collect(t,pub)
+    edit(t["repomd"],"rev1","rev9"); o["md_inplace"]=collect(t,pub)
+    edit(t["repomd"],"rev9","rev1"); o["md_restored"]=collect(t,pub)
+    repo=sorted(os.listdir(t["fs"]+"/etc/yum.repos.d"))[0]; rp=t["fs"]+"/etc/yum.repos.d/"+repo
+    edit(rp,"enabled=1","enabled=0"); o["repo_inplace"]=collect(t,pub); edit(rp,"enabled=0","enabled=1")
+    open(t["fs"]+"/etc/yum.repos.d/extra.repo","w").write("[extra]\n"); o["repo_added"]=collect(t,pub)
+    os.remove(t["fs"]+"/etc/yum.repos.d/extra.repo"); o["repo_added_undone"]=collect(t,pub)
+    body=open(rp).read(); os.remove(rp); o["repo_removed"]=collect(t,pub); open(rp,"w").write(body)
+    cfg="/etc/dnf/vars/releasever" if ver=="4" else "/etc/dnf/repos.override.d/99-config_manager.repo"
+    os.makedirs(os.path.dirname(t["fs"]+cfg),exist_ok=True); open(t["fs"]+cfg,"w").write("x\n")
+    o["config_added"]=collect(t,pub); os.remove(t["fs"]+cfg)
+    cache=os.path.dirname(os.path.dirname(t["repomd"]))
+    nd=os.path.dirname(cache)+"/epel-1122334455667788/repodata"; os.makedirs(nd)
+    open(nd+"/repomd.xml","w").write(REPOMD % "e"); o["repo_cache_added"]=collect(t,pub)
+    shutil.rmtree(os.path.dirname(nd)); o["repo_cache_added_undone"]=collect(t,pub)
+    shutil.move(t["repomd"],t["repomd"]+".gone"); o["md_removed"]=collect(t,pub)
+    shutil.move(t["repomd"]+".gone",t["repomd"])
+    open(t["rpmdir"]+"/rpmdb.sqlite-shm","w").write("other shm"); o["shm"]=collect(t,pub)
+    open(t["rpmdir"]+"/rpmdb.sqlite-wal","a").write("frame"); o["wal"]=collect(t,pub)
+    o["unreadable_collector"]=collect(t,pub,failhash=True)
+    # during the check: real changes, each in a fresh tree
+    for eff in ("metadata","wal","repo","refresh"):
+        t2=build(ver); r=check_run(t2,eff)
+        o["during_"+eff]={"warned":r["warned"],"rc":r["rc"],
+                          "collector":collect(t2,r["json"]) if r["json"] else None}
+    t3=build(ver); r=check_run(t3,failhash=True); o["unreadable_check"]={"rc":r["rc"],"json":r["json"]}
+    if os.geteuid()!=0:
+        t4=build(ver); os.chmod(t4["repomd"],0)
+        r=check_run(t4); o["unreadable_file"]={"rc":r["rc"],"json":r["json"]}
+    out[ver]=o
+
+# A state written by the checker before this fix: path=mtime.size of the
+# cache directories. It is invalidated once, reassessed, and then holds.
+t=build("4"); fs=t["fs"]
+def stamp(p):
+    try: s=os.stat(fs+p); return "%d.%d" % (s.st_mtime,s.st_size)
+    except OSError: return "-"
+legacy={"security":0,"other":0,"checked_at":1,"source":"dnf","audit":"ok","packages":"",
+        "basis_installed":" ".join(f"{fs}{p}={stamp(p)}" for p in ("/var/lib/rpm/rpmdb.sqlite","/usr/lib/sysimage/rpm/rpmdb.sqlite","/var/lib/rpm/Packages")),
+        "basis_index":" ".join(f"{fs}{p}={stamp(p)}" for p in ("/var/cache/libdnf5","/var/cache/dnf","/etc/yum.repos.d"))}
+lg={"first":collect(t,legacy,mode="")}
+sp=os.path.join(fs,"patches.json"); new=json.load(open(sp))
+lg["rewritten"]=new.get("basis_index","")
+os.path.exists(sp+".reassess") and os.remove(sp+".reassess")
+lg["second"]=collect(t,None,mode="")
+lg["reassessed_again"]=os.path.exists(sp+".reassess")
+out["legacy"]=lg
+fns=[re.search(r"(dnf_index_digest\(\) \{.*?\n\})\n", x, re.S).group(1) for x in (psrc,csrc)]
+out["same_digest_fn"]=fns[0]==fns[1]
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  for V in 4 5; do
+    check "[dnf$V] its housekeeping during the check does not invalidate the answer" \
+          "x=d['$V']['hk']; assert x['rc']==0 and not x['warned'] and 'packages changed' not in x['detail'], x" "$J"
+    check "[dnf$V] the index basis is the metadata's content; rpm's WAL is in it, its shm is not" \
+          "x=d['$V']['hk']; import re; assert re.fullmatch(r'dnf$V-index=[0-9a-f]{64}', x['index']) and 'rpmdb.sqlite-wal=' in x['installed'] and '-shm' not in x['installed'], x" "$J"
+    check "[dnf$V] the same housekeeping after publication does not invalidate it" \
+          "x=d['$V']; assert x['after_hk']=='' and x['shm']=='', (x['after_hk'],x['shm'])" "$J"
+    check "[dnf$V] repomd.xml edited in place, same size and mtime: index moved; put back: not" \
+          "x=d['$V']; assert x['md_inplace']=='index' and x['md_restored']=='', (x['md_inplace'],x['md_restored'])" "$J"
+    check "[dnf$V] a repo file edited, added or removed; a config file added: index moved" \
+          "x=d['$V']; assert (x['repo_inplace'],x['repo_added'],x['repo_added_undone'],x['repo_removed'],x['config_added'])==('index','index','','index','index'), x" "$J"
+    check "[dnf$V] a repository's metadata appearing or vanishing: index moved" \
+          "x=d['$V']; assert (x['repo_cache_added'],x['repo_cache_added_undone'],x['md_removed'])==('index','','index'), x" "$J"
+    check "[dnf$V] a commit still in rpm's WAL invalidates as installed" \
+          "x=d['$V']; assert x['wal']=='installed', x['wal']" "$J"
+    check "[dnf$V] metadata, a repo file or an rpm commit changing during the check: published invalidated" \
+          "x=d['$V']; assert x['during_metadata']['warned'] and x['during_metadata']['collector']=='index' and x['during_repo']['collector']=='index' and x['during_wal']['warned'] and x['during_wal']['collector']=='installed', x" "$J"
+    check "[dnf$V] a refresh before the baseline is not a change during the check" \
+          "x=d['$V']['during_refresh']; assert not x['warned'] and x['collector']=='', x" "$J"
+    check "[dnf$V] metadata that cannot be hashed publishes nothing, and the collector calls it moved" \
+          "x=d['$V']; assert x['unreadable_check']['rc']!=0 and x['unreadable_check']['json'] is None and 'index' in x['unreadable_collector'].split(',') and ('unreadable_file' not in x or (x['unreadable_file']['rc']!=0 and x['unreadable_file']['json'] is None)), x" "$J"
+  done
+  check "the check and the collector carry the same digest" \
+        "assert d['same_digest_fn']" "$J"
+  check "a cache-directory basis from before is invalidated, reassessed once, and then holds" \
+        "x=d['legacy']; import re; assert x['first']=='index' and re.fullmatch(r'dnf4-index=[0-9a-f]{64}', x['rewritten']) and x['second']=='' and not x['reassessed_again'], x" "$J"
+fi
+
 if want patches-statefile; then
   echo "patches-statefile (a truncated state file must not become a bad reading)"
   TMPD=$(mktemp -d)

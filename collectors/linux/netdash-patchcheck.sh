@@ -100,8 +100,58 @@ fingerprint() {
     printf '%s=%s\n' "$f" "$(stat -c '%Y.%s' "$f" 2>/dev/null || echo -)"
   done | awk 'NF { printf "%s%s", (n++ ? " " : ""), $0 }'
 }
-INST_PATHS=""; IDX_PATHS=""; B_INST=""; B_IDX=""
-snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(fingerprint $IDX_PATHS); }
+
+# dnf's indexes are fingerprinted by content instead. Every dnf query --
+# check-update, needs-restarting -- rewrites /var/cache/dnf/expired_repos.json,
+# which moves the cache directory, so a stamp of that directory moved during
+# every check and both AlmaLinux hosts published every answer already
+# invalidated. What dnf reads is each repository's repomd.xml, which names
+# every other metadata file by checksum and so changes whenever any of them
+# does, and the configuration choosing and filtering repositories. Their
+# content, not their mtime, which a refresh can move without changing them. The
+# solv caches, locks, expired_repos.json and dnf5's attrs/ are derived or
+# bookkeeping and are left out; so are downloaded packages.
+#
+# The cost is one sha256sum over those files -- a few KB per repository, a
+# few dozen files on a typical host -- plus one over the sorted result. The
+# collector repeats it every minute, so it is deliberately not recursive.
+#
+# Prints "dnf4-index=<sha256>" (or dnf5-). Fails, printing nothing, when any
+# input cannot be read: an unreadable basis is never a matching one.
+# netdash-collector.sh carries this function verbatim; change both together.
+dnf_index_digest() { # dnf4|dnf5
+  dg_v=$1
+  if [ "$dg_v" = dnf5 ]; then
+    set -- /var/cache/libdnf5/*/repodata/repomd.xml \
+      /etc/dnf/dnf.conf /etc/dnf/libdnf5.conf.d/*.conf /usr/share/dnf5/libdnf.conf.d/*.conf \
+      /etc/yum.repos.d/*.repo /etc/distro.repos.d/*.repo /usr/share/dnf5/repos.d/*.repo \
+      /etc/dnf/repos.override.d/*.repo /etc/dnf/vars/* /usr/share/dnf5/vars.d/* \
+      /etc/dnf/modules.d/*.module /etc/dnf/versionlock.toml
+  else
+    set -- /var/cache/dnf/*/repodata/repomd.xml \
+      /etc/dnf/dnf.conf /etc/yum.repos.d/*.repo /etc/yum/repos.d/*.repo /etc/distro.repos.d/*.repo \
+      /etc/dnf/vars/* /etc/yum/vars/* /etc/dnf/modules.d/*.module /etc/dnf/modules.defaults.d/*.yaml \
+      /etc/dnf/plugins/*.conf /etc/dnf/plugins/versionlock.list
+  fi
+  # Unmatched globs stay literal and are dropped; so are directories.
+  dg_n=$#
+  for dg_f do [ -f "$dg_f" ] && set -- "$@" "$dg_f"; done
+  shift "$dg_n"
+  dg_s=""
+  [ "$#" -eq 0 ] || dg_s=$(sha256sum "$@" 2>/dev/null) || return 1
+  dg_s=$(printf '%s\n' "$dg_s" | LC_ALL=C sort | sha256sum 2>/dev/null) || return 1
+  dg_s=${dg_s%% *}
+  case "$dg_s" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#dg_s}" -eq 64 ] || return 1
+  printf '%s-index=%s\n' "$dg_v" "$dg_s"
+}
+INST_PATHS=""; IDX_PATHS=""; IDX_DIGEST=""; B_INST=""; B_IDX=""
+index_basis() {
+  ib=$(fingerprint $IDX_PATHS) || return 1
+  [ -z "$IDX_DIGEST" ] || ib="${ib:+$ib }$(dnf_index_digest "$IDX_DIGEST")" || return 1
+  printf '%s' "$ib"
+}
+snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(index_basis); }
 # A numeric field from the state file this run will replace: what an earlier
 # run confirmed stays confirmed, and is carried forward rather than forgotten.
 prev_field() {
@@ -194,9 +244,21 @@ elif command -v dnf5 >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1; then
   # Rows are "name.arch  version  repo"; blank lines and the "Obsoleting
   # Packages" section are dropped by requiring three fields.
   count_dnf() { run $DNF -q check-update "$@" | awk 'NF==3 && $1 ~ /\./ {n++} END{print n+0}'; }
-  INST_PATHS="/var/lib/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite /var/lib/rpm/Packages"
-  IDX_PATHS="/var/cache/libdnf5 /var/cache/dnf /etc/yum.repos.d"
-  snap_basis
+  # rpm keeps the sqlite database in WAL mode: a commit lands in -wal and
+  # reaches rpmdb.sqlite only at a checkpoint, normally when rpm closes it --
+  # so a transaction still running, or one whose process died, is in -wal
+  # alone. Readers do not write -wal. -shm is the readers' shared index into
+  # it, rewritten by every query including this check's own, and is left out.
+  # Packages is the Berkeley DB of EL8; its __db.* environment files are left
+  # out the same way.
+  INST_PATHS="/var/lib/rpm/rpmdb.sqlite /var/lib/rpm/rpmdb.sqlite-wal /usr/lib/sysimage/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite-wal /var/lib/rpm/Packages"
+  if [ "$DNF" = dnf5 ]; then IDX_DIGEST=dnf5; else IDX_DIGEST=dnf4; fi
+  # A basis that cannot be read cannot vouch for an answer, so none is
+  # published; the previous one goes on being compared, and fails to match.
+  if ! snap_basis; then
+    echo "netdash-patchcheck: cannot read the dnf metadata to fingerprint it; keeping the previous result" >&2
+    exit 1
+  fi
   for d in /var/cache/libdnf5 /var/cache/dnf; do
     META=$(mtime "$d"); [ -n "$META" ] && break
   done
@@ -582,8 +644,8 @@ fi
 # finds the answer invalidated, so it is shown as history and never as
 # current, and a fresh check follows. Refusing to publish instead would loop
 # for ever on a package manager that touched its own database while reading.
-if [ -n "$INST_PATHS$IDX_PATHS" ] &&
-   { [ "$(fingerprint $INST_PATHS)" != "$B_INST" ] || [ "$(fingerprint $IDX_PATHS)" != "$B_IDX" ]; }; then
+if [ -n "$INST_PATHS$IDX_PATHS$IDX_DIGEST" ] &&
+   { [ "$(fingerprint $INST_PATHS)" != "$B_INST" ] || [ "$(index_basis)" != "$B_IDX" ]; }; then
   echo "netdash-patchcheck: packages or indexes changed during the check; published as already invalidated" >&2
   DET="${DET:+$DET; }packages changed during the check"
 fi

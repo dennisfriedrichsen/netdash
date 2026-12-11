@@ -284,9 +284,47 @@ done
 # against the indexes on disk -- at most once in ten minutes, so a long
 # upgrade does not set off one per minute. NETDASH_PATCH_REASSESS=no leaves
 # it to the schedule; the answer still reads invalidated meanwhile.
+#
+# dnf's indexes are a digest of their content rather than stamps (see the
+# check): every dnf query moves its cache directory. A stamp of that directory
+# recorded by an earlier check was therefore never a basis at all, and reads
+# as moved -- once: the check it starts records the digest instead.
+# netdash-patchcheck.sh carries this function verbatim; change both together.
+dnf_index_digest() { # dnf4|dnf5
+  dg_v=$1
+  if [ "$dg_v" = dnf5 ]; then
+    set -- /var/cache/libdnf5/*/repodata/repomd.xml \
+      /etc/dnf/dnf.conf /etc/dnf/libdnf5.conf.d/*.conf /usr/share/dnf5/libdnf.conf.d/*.conf \
+      /etc/yum.repos.d/*.repo /etc/distro.repos.d/*.repo /usr/share/dnf5/repos.d/*.repo \
+      /etc/dnf/repos.override.d/*.repo /etc/dnf/vars/* /usr/share/dnf5/vars.d/* \
+      /etc/dnf/modules.d/*.module /etc/dnf/versionlock.toml
+  else
+    set -- /var/cache/dnf/*/repodata/repomd.xml \
+      /etc/dnf/dnf.conf /etc/yum.repos.d/*.repo /etc/yum/repos.d/*.repo /etc/distro.repos.d/*.repo \
+      /etc/dnf/vars/* /etc/yum/vars/* /etc/dnf/modules.d/*.module /etc/dnf/modules.defaults.d/*.yaml \
+      /etc/dnf/plugins/*.conf /etc/dnf/plugins/versionlock.list
+  fi
+  # Unmatched globs stay literal and are dropped; so are directories.
+  dg_n=$#
+  for dg_f do [ -f "$dg_f" ] && set -- "$@" "$dg_f"; done
+  shift "$dg_n"
+  dg_s=""
+  [ "$#" -eq 0 ] || dg_s=$(sha256sum "$@" 2>/dev/null) || return 1
+  dg_s=$(printf '%s\n' "$dg_s" | LC_ALL=C sort | sha256sum 2>/dev/null) || return 1
+  dg_s=${dg_s%% *}
+  case "$dg_s" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#dg_s}" -eq 64 ] || return 1
+  printf '%s-index=%s\n' "$dg_v" "$dg_s"
+}
 basis_moved() { # "path=stamp ..." -> succeeds when any path differs now
   for t in $1; do
-    [ "$(stat -c '%Y.%s' "${t%=*}" 2>/dev/null || echo -)" = "${t##*=}" ] || return 0
+    case "$t" in
+      /var/cache/dnf=*|/var/cache/libdnf5=*) return 0 ;;
+      dnf4-index=*|dnf5-index=*)
+        [ "$(dnf_index_digest "${t%%-*}")" = "$t" ] || return 0 ;;
+      *)
+        [ "$(stat -c '%Y.%s' "${t%=*}" 2>/dev/null || echo -)" = "${t##*=}" ] || return 0 ;;
+    esac
   done
   return 1
 }

@@ -972,7 +972,14 @@ their host are invalidated the same way but reassessed only by the host's
 daily run.
 
 **Paths fingerprinted**: apt `/var/lib/dpkg/status` and `/var/lib/apt/lists`
-plus sources and preferences; dnf and zypper the rpm database and their caches;
+plus sources and preferences; dnf the rpm database and its `-wal` (never
+`-shm`, which every query rewrites), and for its indexes a sha256 over each
+repository's `repodata/repomd.xml` and the repository, vars, module and
+versionlock configuration -- `dnf4-index=` over `/var/cache/dnf`, `dnf5-index=`
+over `/var/cache/libdnf5` -- because every dnf query rewrites
+`expired_repos.json` and so moves the cache directory itself (a basis from an
+older checker naming that directory reads as moved once, and is replaced);
+zypper the rpm database and its caches;
 pacman `/var/lib/pacman/local` (checkupdates syncs a private copy, so no index);
 apk `/lib/apk/db/installed` and its caches; slackpkg `/var/log/packages` and
 its ChangeLog and package list; FreeBSD and DragonFly `local.sqlite`,
