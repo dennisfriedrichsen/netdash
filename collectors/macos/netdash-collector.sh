@@ -145,7 +145,13 @@ DISKS=$(printf '%s\n' "$DISKS" | sed -n 's/^D//p' | tr -d '\n')
 # a greedy .* before 'sec' happily runs past the 'u' in 'usec' and captures the
 # microseconds instead, which reads as ~20000 days of uptime.
 BOOT=$(sysctl -n kern.boottime | sed -n 's/^{ *sec *= *\([0-9][0-9]*\).*/\1/p')
-UPTIME=$(( $(date +%s) - ${BOOT:-0} ))
+# The host's own clock at the moment uptime is read, sent as host_ts. The
+# server stamps a sample with its own receipt time, and a boot moment worked
+# out as receipt minus uptime mixes two clocks: slackware15dot0's came out ten
+# seconds off its own (issue #67). Patch checks are dated by this host's clock,
+# so "did the check run before the boot" needs the boot on that clock too.
+HOST_TS=$(date +%s)
+UPTIME=$(( HOST_TS - ${BOOT:-0} ))
 OS="$(sw_vers -productName 2>/dev/null || echo macOS) $(sw_vers -productVersion 2>/dev/null || echo '')"
 ARCH=$(uname -m)
 
@@ -203,6 +209,7 @@ if command -v zpool >/dev/null 2>&1; then
   esac
 fi
 
+ZFS_JSON="$ZFS_JSON,\"host_ts\":$HOST_TS"
 [ -n "$DBASIS" ] && ZFS_JSON="$ZFS_JSON,\"metric_basis\":{\"disk\":{$DBASIS}}"
 
 JSON=$(printf '{"host":"%s","os":"%s (%s)","cpu_pct":%s,"mem_used_bytes":%s,"mem_total_bytes":%s,"uptime_seconds":%d,"disks":[%s],"patches":%s,"virt":%s,"collector_version":"%s"%s}' \

@@ -668,9 +668,13 @@ def patch_summary(sample, now):
     # A check that ran before this machine last booted is describing a machine
     # that is no longer there. Same rule as patch_stale_hours -- an old check
     # is unknown, never ok -- measured against the host's own clock instead of
-    # ours. Both timestamps come from the same host, so there is no skew to
-    # reason about: `ts` and `checked_at` are its date(1), and the boot moment
-    # is `ts` minus the uptime it reported in the same sample.
+    # ours. `checked_at` is the host's date(1); the boot moment is put on that
+    # same clock as host_ts -- the host's date(1) when it read its uptime --
+    # minus that uptime. `ts` is NOT the host's clock: it is when this server
+    # received the sample, and ts minus uptime carried the host's clock offset
+    # and the collection delay into the boot moment -- slackware15dot0's sat
+    # 9.5 seconds from one measured on the host itself (issue #67). A
+    # collector older than host_ts falls back to ts, with that error.
     #
     # reboot_required is why this earns a rule of its own rather than waiting
     # for tomorrow's check. It is read from /var/run/reboot-required, which is
@@ -690,7 +694,8 @@ def patch_summary(sample, now):
     # cache older than the last boot lands here too. Its counts really are
     # that old, which is the reading this gives them.
     up = sample.get("uptime_seconds")
-    booted_at = sample["ts"] - up if up and sample.get("ts") else None
+    clock = sample.get("host_ts") or sample.get("ts")
+    booted_at = clock - up if up and clock else None
     before_boot = bool(checked and booted_at and checked < booted_at)
     if before_boot:
         reboot = None
@@ -1508,6 +1513,13 @@ def summarize(sample, now=None):
         "reachability": r or {"state": "unknown", "detail":
                               "not probed" if expect_up else "not expected up"},
         "uptime_seconds": sample.get("uptime_seconds"),
+        # The host's clock when it took this reading, beside `ts`, which is
+        # when this server received it. Their difference is the host's clock
+        # offset plus the collection and network delay -- not separable, so
+        # given as one number. None from collectors that do not send it.
+        "host_ts": sample.get("host_ts"),
+        "receipt_minus_host_seconds": (int(sample["ts"] - sample["host_ts"])
+                                       if sample.get("host_ts") and sample.get("ts") else None),
         # brief: over a line right now, but not for long enough to count.
         "cpu": {"pct": sample.get("cpu_pct"), "status": cpu_status,
                 "brief": cpu_brief},

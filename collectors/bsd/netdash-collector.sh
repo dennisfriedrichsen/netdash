@@ -301,7 +301,13 @@ else DISKS="$ZPOOLS$OTHER"; fi
 RAWBOOT=$(sysctl -n kern.boottime 2>/dev/null || true)
 BOOT=$(printf '%s' "$RAWBOOT" | sed -n 's/^{ *sec *= *\([0-9][0-9]*\).*/\1/p')
 [ -n "$BOOT" ] || BOOT=$(printf '%s' "$RAWBOOT" | sed -n 's/^\([0-9][0-9]*\)$/\1/p')
-if [ -n "$BOOT" ]; then UPTIME=$(( $(date +%s) - BOOT )); else UPTIME=0; fi
+# The host's own clock at the moment uptime is read, sent as host_ts. The
+# server stamps a sample with its own receipt time, and a boot moment worked
+# out as receipt minus uptime mixes two clocks: slackware15dot0's came out ten
+# seconds off its own (issue #67). Patch checks are dated by this host's clock,
+# so "did the check run before the boot" needs the boot on that clock too.
+HOST_TS=$(date +%s)
+if [ -n "$BOOT" ]; then UPTIME=$(( HOST_TS - BOOT )); else UPTIME=0; fi
 OS="$(uname -sr)"
 ARCH=$(uname -m)
 if [ "$JAILED" = 1 ]; then
@@ -641,7 +647,7 @@ fi
 # A jail can be checked from its host (see "Jails, from the host"), so its own
 # crontab lacking the check proves nothing there.
 if [ "$JAILED" = 1 ] || [ -n "${NETDASH_PATCHES_JSON:-}" ]; then PSCHED=null; else PSCHED=$(patch_schedule); fi
-EXTRA="$EXTRA,\"patch_schedule\":$PSCHED"
+EXTRA="$EXTRA,\"patch_schedule\":$PSCHED,\"host_ts\":$HOST_TS"
 
 JSON=$(printf '{"host":"%s","os":"%s (%s)","cpu_pct":%s,"mem_used_bytes":%s,"mem_total_bytes":%s,"uptime_seconds":%s,"disks":[%s],"patches":%s,"virt":%s,"collector_version":"%s"%s}' \
   "$HOST" "$OS" "$ARCH" "$CPU" "$MEM_USED" "$MEM_TOTAL" "$UPTIME" "$DISKS" "$PATCHES" "$VIRT" "$NETDASH_VERSION" "$EXTRA")

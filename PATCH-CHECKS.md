@@ -56,9 +56,14 @@ as *unknown* — never as OK. On macOS the same trap has a second door:
 key gates the whole reading.
 
 The same rule runs against a second clock: a check whose `checked_at` is older
-than the host's own boot (`ts` minus the `uptime_seconds` in the same sample —
-all three from that host, so there is no skew to reason about) is describing a
-machine that is no longer there, and also reads *unknown*. `reboot_required` is
+than the host's own boot (`host_ts` minus the `uptime_seconds` in the same
+sample — `host_ts` being the host's clock when it read its uptime, so the boot
+and `checked_at` share one clock) is describing a
+machine that is no longer there, and also reads *unknown*. A sample's `ts` is
+the server's receipt time, not the host's: computing the boot from it carried
+the host's clock offset and the collection delay into the comparison —
+slackware15dot0's boot came out 9.5 seconds from one measured on the host
+(issue #67). Collectors older than `host_ts` still fall back to `ts`. `reboot_required` is
 why it earns its own rule rather than waiting for the next scheduled check: it
 comes from `/var/run/reboot-required`, which is tmpfs and is emptied by the
 very reboot that satisfied it, so a pending reboot dated before the last boot

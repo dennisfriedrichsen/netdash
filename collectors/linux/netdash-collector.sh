@@ -214,6 +214,12 @@ DISKS=$( { cat /proc/self/mounts 2>/dev/null || cat /proc/mounts 2>/dev/null
     }
   }')
 
+# The host's own clock at the moment uptime is read, sent as host_ts. The
+# server stamps a sample with its own receipt time, and a boot moment worked
+# out as receipt minus uptime mixes two clocks: slackware15dot0's came out ten
+# seconds off its own (issue #67). Patch checks are dated by this host's clock,
+# so "did the check run before the boot" needs the boot on that clock too.
+HOST_TS=$(date +%s)
 UPTIME=$(awk '{printf "%.0f", $1}' /proc/uptime)
 # In a container that is the host's uptime unless lxcfs serves /proc/uptime.
 # Without lxcfs, the container's age is the host's uptime less the moment its
@@ -356,7 +362,7 @@ patch_schedule() {
   # root can read it.
   if [ "$(id -u 2>/dev/null)" = 0 ]; then echo false; else echo null; fi
 }
-ZFS_JSON="$ZFS_JSON,\"patch_schedule\":$(patch_schedule)"
+ZFS_JSON="$ZFS_JSON,\"patch_schedule\":$(patch_schedule),\"host_ts\":$HOST_TS"
 
 JSON=$(printf '{"host":"%s","os":"%s (%s)","cpu_pct":%s,"mem_used_bytes":%s,"mem_total_bytes":%s,"uptime_seconds":%d,"disks":[%s],"patches":%s,"virt":%s,"collector_version":"%s"%s}' \
   "$HOST" "$OS" "$ARCH" "$CPU" "$MEM_USED" "$MEM_TOTAL" "$UPTIME" "$DISKS" "$PATCHES" "$VIRT" "$NETDASH_VERSION" "$ZFS_JSON")

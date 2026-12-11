@@ -1,9 +1,9 @@
 {
   "collector": {
-    "bsd": "4ce17c2c8480ac2f45a750ccc1600f7cb574577772757e2d993134ca4f5bfad4",
-    "illumos": "04515b9b1bba2c22bb25203b558960c3d081380c081e4bc82691f5bbe0ca0ae9",
-    "linux": "d2da2c1ff684ecf696ca33d426f27d4df3d7659ba89de4b8157841d68f02a7ad",
-    "macos": "fed1da5870c4ab04d91aecb27cba9955c737379a92bf0bcd2ee67d61a50ce088"
+    "bsd": "e92ec4634e9258a5fd6b52aacd2f0912b2ef719a19350dbbfdb43bed4a0f0e60",
+    "illumos": "f2d11cd154c6856f457b7f473cd3aeff34fbcf138c0ec1235021926eaa285c73",
+    "linux": "1fe737b4f5fc1c8fee9c3cf94ca09d9ece3531ad15918fec63e0f53007d89266",
+    "macos": "109f31e402a13fb19ea49da9a5b38b32314e8a37839ebae5f435050de061f200"
   },
   "patchcheck": {
     "bsd": "66ce36069e7f629118169f7167a7dca6c7147be9d28d0a9b0c5e6ce272912885",

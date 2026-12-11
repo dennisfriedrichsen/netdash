@@ -3124,6 +3124,64 @@ PY
         "assert d['rebooted_entries']==[], d" "$J"
 fi
 
+if want boot-clock; then
+  # Issue #67: the boot moment on the host's clock, not the server's.
+  echo "boot-clock (a boot moment and a check time come from one clock)"
+  snippet() { python3 - "$@" <<'PY'
+import json,os,sys,tempfile,time
+sys.path.insert(0,f"{sys.argv[1]}/server")
+import app, db
+app.CONN=None
+# The uptime here is ~94 hours; a check that old must not be stale for this.
+app.CFG={"patch_stale_hours":24*30}
+# slackware15dot0, 2026-12-11: the native probe read date 1796987969 and
+# uptime 340256.45; the API's sample was stamped 1796987993 with uptime 340290.
+native_epoch, native_up, api_ts, api_up = 1796987969, 340256.45, 1796987993, 340290
+residual = native_up + (api_ts - native_epoch) - api_up
+host_boot = native_epoch - native_up          # on the host's clock
+server_boot = api_ts - api_up                  # receipt minus uptime
+def pc(checked, host_ts=None, ts=api_ts, up=api_up):
+    row={"host":"slack","ts":ts,"uptime_seconds":up,"patch_security":0,"patch_other":0,
+         "patch_checked_at":checked,"patch_source":"slackpkg","patch_detail":None,
+         "patch_reboot":True,"patch_audit":"ok"}
+    if host_ts is not None: row["host_ts"]=host_ts
+    return app.patch_summary(row, ts)
+# The host's clock at its uptime read, if the server lags it by ~10 s.
+host_ts = int(host_boot + api_up)
+before = int(host_boot) - 5                   # five seconds before the real boot
+after = int(host_boot) + 5
+app.CONN=db.connect(os.path.join(tempfile.mkdtemp(),"t.db"))
+db.insert_sample(app.CONN,{"host":"slack","ts":api_ts,"uptime_seconds":api_up,"host_ts":host_ts})
+db.insert_sample(app.CONN,{"host":"old","ts":api_ts,"uptime_seconds":api_up})
+db.insert_sample(app.CONN,{"host":"junk","ts":api_ts,"uptime_seconds":api_up,"host_ts":True})
+rows={r["host"]:r for r in db.latest_per_host(app.CONN)}
+app.CFG.update({"thresholds":{"cpu":{"warn":80,"crit":95},"mem":{"warn":85,"crit":95},"disk":{"warn":85,"crit":95}},
+                "stale_after_seconds":180,"eol":{"enabled":False},"hosts":{}})
+card=app.summarize(rows["slack"], api_ts)
+app.CONN=None
+print(json.dumps({
+  "residual": round(residual,2), "boot_gap": round(server_boot - host_boot, 2),
+  "with_host_ts_before": pc(before, host_ts)["predates_boot"],
+  "with_host_ts_after":  pc(after, host_ts)["predates_boot"],
+  "receipt_only_before": pc(before)["predates_boot"],
+  "stored": [rows["slack"]["host_ts"], rows["old"]["host_ts"], rows["junk"]["host_ts"]],
+  "card": [card["host_ts"], card["receipt_minus_host_seconds"]],
+}))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  check "the audit's arithmetic reproduces: a -9.55 s residual, the receipt-based boot 9.55 s early" \
+        "assert d['residual']==-9.55 and d['boot_gap']==-9.55, d" "$J"
+  check "with the host's clock, a check five seconds before boot predates it, five after does not" \
+        "assert d['with_host_ts_before'] is True and d['with_host_ts_after'] is False, d" "$J"
+  check "on receipt time alone the same check was read as after the boot" \
+        "assert d['receipt_only_before'] is False, d" "$J"
+  check "host_ts is stored as sent, absent from old collectors, refused when malformed" \
+        "assert d['stored'][0]>0 and d['stored'][1] is None and d['stored'][2] is None, d" "$J"
+  check "the card carries the host's time beside receipt time" \
+        "assert d['card']==[d['stored'][0],-9], d" "$J"
+fi
+
 if want patch-pending; then
   echo "patch-pending (the package list lives at the rate it changes)"
   snippet() { python3 - "$@" <<'PY'
