@@ -707,13 +707,19 @@ def count(text):
     u=subprocess.run(["sort","-u"],input=a,capture_output=True,text=True).stdout
     return int(subprocess.run(["grep","-c","."],input=u,capture_output=True,text=True).stdout or 0)
 
-def pkgin(text):
+def pkgin(text, rc=0, plan=False):
     """Run the shipped pkgin branch against captured output."""
-    blk=re.search(r'(PKGIN=\$\(run pkgin -n upgrade\).*?esac)', src, re.S).group(1)
-    blk=blk.replace('$(run pkgin -n upgrade)', '"$PKGIN_IN"')
-    r=subprocess.run(["sh","-c",'OTH=null\n'+blk+'\nprintf "%s" "$OTH"'],
-                     env={"PKGIN_IN":text,"PATH":"/usr/bin:/bin"},capture_output=True,text=True)
-    return r.stdout
+    blk=re.search(r'(    PRC=0\n    PKGIN=\$\(pkgin -n upgrade 2>/dev/null\).*?\n    esac\n)', src, re.S).group(1)
+    blk=blk.replace('$(pkgin -n upgrade 2>/dev/null)', '$(printf "%s" "$PKGIN_IN"; exit $PKGIN_RC)')
+    jn=re.search(r'(join_names\(\) \{.*?\n\})', src, re.S).group(1)
+    r=subprocess.run(["sh","-c",jn+'\nOTH=null; EXTRA_JSON=""; OTHER_BASIS=""\n'+blk+
+                      '\nprintf "%s|%s|%s" "$OTH" "$OTHER_BASIS" "$EXTRA_JSON"'],
+                     env={"PKGIN_IN":text,"PKGIN_RC":str(rc),"PATH":"/usr/bin:/bin"},
+                     capture_output=True,text=True)
+    oth,basis,extra=r.stdout.split("|",2)
+    if not plan:
+        return oth
+    return {"other":oth,"basis":basis,"extra":json.loads("{"+extra.lstrip(",")+"}")}
 
 found=open(f"{root}/tests/fixtures/netbsd/pkg_admin-audit.txt").read()
 nodb=open(f"{root}/tests/fixtures/netbsd/pkg_admin-audit-nodb.txt").read()
@@ -728,6 +734,11 @@ print(json.dumps({
                                    capture_output=True,text=True).stdout or 0),
  "pkgin_none": pkgin(open(f"{root}/tests/fixtures/netbsd/pkgin-upgrade-none.txt").read()),
  "pkgin_junk": pkgin("some wording this version does not use\n"),
+ # Issue #60: netbsd10dot0 and netbsd11dot0, verbatim.
+ "pkgin_refresh": pkgin(open(f"{root}/tests/fixtures/netbsd/pkgin-upgrade-refresh.txt").read(), plan=True),
+ "pkgin_refresh_only": pkgin("1 package to refresh:\np5-MailTools-2.22nb2\n\n0 to remove, 1 to refresh, 0 to upgrade, 0 to install\n", plan=True),
+ "pkgin_failed": pkgin(open(f"{root}/tests/fixtures/netbsd/pkgin-upgrade-refresh.txt").read(), rc=1, plan=True),
+ "pkgin_contradicts": pkgin("2 packages to refresh:\np5-Email-Valid-1.204nb3\n\n0 to remove, 2 to refresh, 1 to upgrade, 0 to install\n", plan=True),
 }))
 PY
   }
@@ -751,6 +762,14 @@ PY
   # does not use still leaves the count null rather than guessing at zero.
   check "pkgin's 'nothing to do' is a real 0, unrecognised wording is null" \
         "assert (d['pkgin_none'],d['pkgin_junk'])==('0','null'), d" "$J"
+  # Issue #60: one upgrade and two same-version refreshes. `other` stays the
+  # upgrade count; the refreshes are reported beside it, never as more.
+  check "pkgin's plan: one upgrade, two refreshes, each named, other stays 1" \
+        "x=d['pkgin_refresh']; e=x['extra']; assert x['other']=='1' and x['basis']=='solver' and e['refreshes']==2 and e['refresh_names']=='p5-Email-Valid-1.204nb3, p5-MailTools-2.22nb2' and e['upgrade_names']=='p5-Net-DNS-1.58' and e['plan_installs']==0 and e['plan_removals']==0, x" "$J"
+  check "a refresh-only plan is visible with zero upgrades" \
+        "x=d['pkgin_refresh_only']; assert x['other']=='0' and x['extra']['refreshes']==1, x" "$J"
+  check "a failed pkgin, or sections that contradict the summary, stay unknown" \
+        "assert d['pkgin_failed']['other']=='null' and d['pkgin_failed']['extra']=={} and d['pkgin_contradicts']['other']=='null' and d['pkgin_contradicts']['extra']=={}, d" "$J"
 fi
 
 if want patches-freebsd; then

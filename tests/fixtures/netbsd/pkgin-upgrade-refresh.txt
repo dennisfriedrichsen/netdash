@@ -1,0 +1,9 @@
+2 packages to refresh:
+p5-Email-Valid-1.204nb3
+p5-MailTools-2.22nb2
+
+1 package to upgrade:
+p5-Net-DNS-1.58
+
+0 to remove, 2 to refresh, 1 to upgrade, 0 to install
+189K to download, 6185B of additional disk space will be used

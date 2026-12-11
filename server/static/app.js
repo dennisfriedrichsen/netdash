@@ -175,7 +175,12 @@ function patchText(p) {
         sv.upgrades !== n) t += ' (' + sv.upgrades + ' installable)';
     return t;
   }
-  if (p.status === 'ok') return 'up to date';
+  if (p.status === 'ok') {
+    /* Same-version rebuilds pkgin would reinstall: not upgrades, not
+       vulnerabilities, but work the plan holds (issue #60). */
+    if (plan.refreshes) return 'no upgrades · ' + plan.refreshes + ' refresh' + (plan.refreshes === 1 ? '' : 'es');
+    return 'up to date';
+  }
   /* Very different unknowns, and the difference is the whole point: one host
      has never been checked, one was checked so long ago that the answer is no
      longer worth believing, one was checked before it last rebooted -- the
@@ -313,6 +318,15 @@ function patchMoreBits(p) {
       } else {
         out.push('the dependency solver could not be asked — installable count unknown');
       }
+    }
+    if (plan.refreshes !== undefined && plan.refreshes !== null) {
+      if (plan.refreshes) {
+        out.push(plan.refreshes + ' same-version refresh' + (plan.refreshes === 1 ? '' : 'es') +
+                 ' (' + (plan.refresh_names || []).join(', ') + ') — rebuilds, not ' +
+                 'upgrades or vulnerabilities');
+      }
+      if (plan.installs) out.push('the plan also installs ' + plan.installs + ' new package' + (plan.installs === 1 ? '' : 's'));
+      if (plan.removals) out.push('the plan also removes ' + plan.removals);
     }
   }
   var inp = p.inputs || {};

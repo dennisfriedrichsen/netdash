@@ -943,6 +943,7 @@ says *not reported* — never *validated*, *current* or *assessed*.
 | `index_refreshed_at`, `feed_refreshed_at` | check | the last refresh *seen to succeed*, carried forward from the previous state file; never a file's mtime |
 | `other_basis` | check | what `other` counts: `catalog` (installed older than the repository; installability not assessed) or `solver` (what an upgrade would do) |
 | `solver_status`, `solver_upgrades`, `held_back`, `plan_installs`, `plan_removals`, `refreshes` | FreeBSD, DragonFly | `pkg -o REPO_AUTOUPDATE=false upgrade -n` beside the catalogue count; a failed or unreadable dry run is `failed`, never zero |
+| `refreshes`, `refresh_names`, `upgrade_names`, `plan_installs`, `plan_removals` | NetBSD | `pkgin -n upgrade`'s plan: same-version refreshes beside the upgrades `other` counts |
 
 **A moved basis invalidates the answer.** The collector re-stats the recorded
 paths every run. When either has moved, the server reports `freshness:

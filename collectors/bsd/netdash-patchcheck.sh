@@ -738,13 +738,56 @@ NetBSD)
   # otherwise a NetBSD box with nothing pending looks the same as one nobody
   # could ask. The populated wording is still unconfirmed; that branch stays
   # best-effort.
+  #
+  # Its plan holds more than upgrades. netbsd10dot0 and netbsd11dot0 both said
+  #   2 packages to refresh:
+  #   p5-Email-Valid-1.204nb3
+  #   p5-MailTools-2.22nb2
+  #
+  #   1 package to upgrade:
+  #   p5-Net-DNS-1.58
+  #
+  #   0 to remove, 2 to refresh, 1 to upgrade, 0 to install
+  # A refresh is the same version rebuilt, not a newer one and not a
+  # vulnerability (issue #60): `other` stays the upgrade count it always was,
+  # and the refreshes are reported beside it. The summary line is the answer;
+  # sections that disagree with it, or no summary at all, leave the plan
+  # unread rather than guessed.
   if command -v pkgin >/dev/null 2>&1; then
-    PKGIN=$(run pkgin -n upgrade)
+    PRC=0
+    PKGIN=$(pkgin -n upgrade 2>/dev/null) || PRC=$?
     case "$PKGIN" in
-      *"nothing to do"*) OTH=0 ;;
+      *"nothing to do"*)
+        OTH=0; OTHER_BASIS=solver
+        EXTRA_JSON="$EXTRA_JSON,\"refreshes\":0,\"refresh_names\":\"\",\"upgrade_names\":\"\",\"plan_installs\":0,\"plan_removals\":0"
+        ;;
       *)
-        N=$(printf '%s\n' "$PKGIN" | sed -n 's/^\([0-9][0-9]*\) packages* to upgrade.*/\1/p' | head -1)
-        [ -n "$N" ] && OTH=$N
+        PLAN=$(printf '%s\n' "$PKGIN" | awk '
+          /^[0-9]+ packages? to [a-z]+:$/ { sec = $(NF); sub(/:$/, "", sec); next }
+          /^[0-9]+ to remove, [0-9]+ to refresh, [0-9]+ to upgrade, [0-9]+ to install$/ {
+            sm = $1 " " $4 " " $7 " " $10; sec = ""; next }
+          /^$/ { sec = ""; next }
+          sec != "" { for (i = 1; i <= NF; i++) { c[sec]++; names[sec] = names[sec] (names[sec] ? "\n" : "") $i } }
+          END {
+            if (sm == "") { print "x"; exit }
+            split(sm, a, " ")
+            if (c["remove"] + 0 != a[1] + 0 && c["remove"] + 0 != 0) { print "x"; exit }
+            if (c["refresh"] + 0 != a[2] + 0 || c["upgrade"] + 0 != a[3] + 0) { print "x"; exit }
+            print a[1], a[2], a[3], a[4]
+            print "@@U"; if (names["upgrade"] != "") print names["upgrade"]
+            print "@@R"; if (names["refresh"] != "") print names["refresh"]
+          }')
+        set -- $(printf '%s\n' "$PLAN" | head -1)
+        if [ "${1:-x}" != x ] && [ "$PRC" -eq 0 ]; then
+          OTH=$3; OTHER_BASIS=solver
+          UN=$(printf '%s\n' "$PLAN" | sed -n '/^@@U$/,/^@@R$/p' | sed '1d;$d' | join_names)
+          RN=$(printf '%s\n' "$PLAN" | sed -n '/^@@R$/,$p' | sed '1d' | join_names)
+          EXTRA_JSON="$EXTRA_JSON,\"refreshes\":$2,\"refresh_names\":\"$RN\",\"upgrade_names\":\"$UN\",\"plan_installs\":$4,\"plan_removals\":$1"
+        else
+          # An older pkgin with no summary line still says how many upgrades.
+          N=$(printf '%s\n' "$PKGIN" | sed -n 's/^\([0-9][0-9]*\) packages* to upgrade.*/\1/p' | head -1)
+          [ -n "$N" ] && [ "$PRC" -eq 0 ] && OTH=$N
+        fi
         ;;
     esac
   fi

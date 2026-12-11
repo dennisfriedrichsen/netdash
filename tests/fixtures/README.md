@@ -64,6 +64,7 @@ numbers are untouched.
 | `netbsd/pkg_admin-audit-nodb.txt` | NetBSD 11.0 | the same command with no database: must count zero, not one |
 | `netbsd/pkgin-upgrade-none.txt` | NetBSD 11.0 | `nothing to do.` — a real zero, not a parse failure |
 | `linux/apt-dist-upgrade-phased.txt` | composed, ubuntu26dot04server's 2026-12-11 audit capture (issue #56) | `apt-get -s dist-upgrade` selecting 4 upgrades from `-updates` and deferring 11 to phasing: Inst records with the installed version in brackets, Conf lines, the deferred list; only the four Inst lines count |
+| `netbsd/pkgin-upgrade-refresh.txt` | NetBSD 10.2 and 11.0_STABLE (netbsd10dot0, netbsd11dot0), 2026-12-11, verbatim from issue #60 | `pkgin -n upgrade` with one upgrade and two same-version refreshes, and the summary line that is the answer |
 | `freebsd/pkg-upgrade-n-none.txt` | FreeBSD 15.1 pkgbase (rubidium), 2026-12-11 | `pkg -o REPO_AUTOUPDATE=false upgrade -n` with nothing to do |
 | `freebsd/pkg-upgrade-n-heldback.txt`, `freebsd/pkg-upgrade-n-heldback-none.txt` | composed: the held-back lines and counts of freebsd14dot4package and freebsd15dot1package (issue #59), in pkg's transaction layout; the 23 package names are placeholders | the solver holding one candidate back: 23 of 24 upgraded, and 0 of 1 |
 | `macos/softwareupdate-none.txt` | macOS 26.6.2 | both streams combined: the all-clear string is what makes a zero safe to report |
