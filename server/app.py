@@ -885,6 +885,50 @@ def patch_summary(sample, now):
     }
 
 
+# What a declared method code means, said once here so the card, the API and
+# the MCP all say the same thing. A host that declares nothing gets nothing:
+# its readings are the platform's own kernel measures, but that is the
+# collector's to say, and an old one never did.
+METRIC_BASIS = {
+    # Hubitat (issue #65)
+    "load5_per_core": {
+        "quantity": "load", "measured": False,
+        "label": "5-minute load average per core",
+        "detail": "the hub's 5-minute load average divided by its processor count, "
+                  "as a percentage: a demand proxy, not measured busy time, and "
+                  "clamped at 100 although load can exceed the core count"},
+    "configured_total_minus_free": {
+        "quantity": "memory", "measured": False,
+        "label": "configured total less reported free",
+        "detail": "used = the RAM total configured for this hub (hubitat.mem_total_bytes) "
+                  "minus the free OS memory the hub reports; the total is declared, "
+                  "not measured"},
+}
+
+
+def metric_basis(host, mounts):
+    """The latest sample's declared metric methods, described. None per
+    metric when nothing was declared -- unknown, not the host default."""
+    if CONN is None:
+        return None
+    m = db.metric_meta(CONN, host)
+    b = m.get("basis") or {}
+    if not b and not m.get("meta"):
+        return None
+    def desc(code):
+        if not code:
+            return None
+        return dict(METRIC_BASIS.get(code) or {"label": "unrecognised method", "detail": None},
+                    code=code)
+    disk = b.get("disk")
+    out = {"cpu": desc(b.get("cpu")), "mem": desc(b.get("mem")),
+           "disk": ({mt: desc(disk.get(mt)) for mt in mounts if disk.get(mt)}
+                    if isinstance(disk, dict)
+                    else {mt: desc(disk) for mt in mounts} if disk else {}),
+           "meta": m.get("meta") or {}}
+    return out
+
+
 def patch_inputs(meta, now):
     """When each thing a check read was last confirmed current.
 
@@ -1436,6 +1480,10 @@ def summarize(sample, now=None):
             "status": mem_status,
         },
         "disk": {"worst_pct": worst_disk_pct, "status": disk_status, "mounts": disks},
+        # What cpu, mem and each mount are measurements of, as the collector
+        # declared it (issues #49, #65, #66). None from one that declares
+        # nothing.
+        "metric_basis": metric_basis(sample["host"], [d["mount"] for d in disks]),
         # ZFS pool health, scrubs and SMART, for any host that reports them:
         # TrueNAS over its API, a ZFS host through its collector. Counts
         # toward `status`, unlike fleet and patches; see storage_summary.

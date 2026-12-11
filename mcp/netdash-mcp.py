@@ -75,7 +75,9 @@ firmware) what the check can assess and whether it did; a zero means nothing
 outside a domain whose outcome is "assessed", and never comprehensive
 security. plan separates what "other" counts (catalogue versions or a
 solver's transaction) from what an upgrade would install; staged is a base
-update by what it touches, not a vulnerable package.
+update by what it touches, not a vulnerable package. measured_as, where
+present, says a host's cpu, mem or disk is not the usual kernel figure (a load
+proxy, a jail's process RSS against its parent's RAM, a whole APFS container).
 
 A host with "collector": false runs no collector -- a printer, a camera, a
 router -- and is on the dashboard only because a service check names it. It
@@ -406,6 +408,10 @@ def host_brief(h):
                               if m.get("status") not in (None, "ok")],
         }),
         "uptime_seconds": h.get("uptime_seconds"),
+        # What cpu, mem and disk measure when the collector says it is not the
+        # usual kernel figure: a load proxy, a jail's RSS of its parent's RAM,
+        # a whole APFS container. Absent when nothing was declared.
+        "measured_as": _basis_brief(h.get("metric_basis")),
         "patches": patches_brief(h.get("patches")),
         "eol": eol_brief(h.get("eol")),
         "storage": storage_brief(h.get("storage")),
@@ -420,6 +426,20 @@ def host_brief(h):
         "collector_outdated": h.get("collector_outdated") or None,
     }
     return _drop_none(out)
+
+
+def _basis_brief(b):
+    if not b:
+        return None
+    out = {k: b[k].get("detail") or b[k].get("label")
+           for k in ("cpu", "mem") if b.get(k)}
+    disk = {m: v.get("detail") or v.get("label") for m, v in (b.get("disk") or {}).items() if v}
+    if disk:
+        out["disk"] = disk
+    meta = b.get("meta") or {}
+    if meta:
+        out["source_values"] = meta
+    return out or None
 
 
 def attention_reasons(h):

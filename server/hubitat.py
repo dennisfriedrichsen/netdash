@@ -127,12 +127,19 @@ def _cores(cfg):
     return None
 
 
-def _cpu_pct(cfg):
+def _cpu_pct(cfg, meta=None):
     """5-minute load average, as a percentage of total CPU capacity.
 
     Returns None rather than a wrong number if the core count is unavailable:
     a load figure printed as a percentage is not a degraded reading, it is a
     different quantity wearing a percent sign.
+
+    It is a load proxy, not measured busy time (issue #65), and the payload
+    says so. `meta`, when given, collects what goes with it: the raw load, the
+    cores, the percentage before the clamp -- load above the core count is
+    saturation, which 100 alone cannot show -- and the CSV row's own time
+    label. That label has no year and no zone, so it is reported as written
+    and never turned into a timestamp the hub did not give.
     """
     rows = [r for r in _get(cfg, "/hub/advanced/freeOSMemoryLast").splitlines() if r.strip()]
     if len(rows) < 2:
@@ -144,8 +151,18 @@ def _cpu_pct(cfg):
         load = float(cols[2])
     except ValueError:
         raise _secured("/hub/advanced/freeOSMemoryLast")
+    if load != load or load < 0 or load == float("inf"):
+        raise _secured("/hub/advanced/freeOSMemoryLast")
 
     cores = _cores(cfg)
+    if meta is not None:
+        meta["load_5m"] = load
+        if cores:
+            meta["cores"] = cores
+            meta["cpu_unclamped_pct"] = round(load / cores * 100.0, 1)
+        label = cols[0].strip()
+        if label and len(label) <= 32:
+            meta["sample_label"] = label
     if not cores:
         return None
     return round(max(0.0, min(100.0, load / cores * 100.0)), 1)
@@ -157,6 +174,8 @@ def _memory(cfg):
     if not total:
         return None, None
     free = _number(cfg, "/hub/advanced/freeOSMemory") * 1024
+    if free != free or free < 0 or free == float("inf"):
+        return None, int(total)
     # A declared total that is smaller than the measured free memory is a wrong
     # declaration, not a hub at negative usage. Report nothing rather than a
     # number that would paint the card green for the wrong reason.
@@ -240,8 +259,9 @@ def collect(cfg):
 
     cpu = None
     mem_used = mem_total = None
+    meta = {}
     try:
-        cpu = _cpu_pct(cfg)
+        cpu = _cpu_pct(cfg, meta)
         mem_used, mem_total = _memory(cfg)
     except HubitatError:
         pass   # metrics are best-effort; identity and patches still report
@@ -260,6 +280,12 @@ def collect(cfg):
         # would be the one genuinely dishonest thing available here.
         "disks": [],
         "patches": _patches(cfg),
+        # What the two numbers above are (issue #65): a load proxy and a
+        # configured total, said by the source rather than left to look like
+        # a kernel's measured utilisation and RAM. `ts` is the poll; the CPU
+        # row's own time is the label in metric_meta, unparsed.
+        "metric_basis": {"cpu": "load5_per_core", "mem": "configured_total_minus_free"},
+        "metric_meta": meta,
     }
 
 

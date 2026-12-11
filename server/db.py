@@ -300,6 +300,19 @@ CREATE TABLE IF NOT EXISTS patch_meta (
     host  TEXT PRIMARY KEY,
     meta  TEXT NOT NULL
 );
+
+-- What the latest sample's readings are measurements OF, as the collector
+-- declared it: a Hubitat's "CPU" is a load average per core and its RAM total
+-- is configured, not measured (issue #65); a jail's memory is its processes'
+-- RSS against the parent's RAM (issue #66); a Mac's "/" is a whole APFS
+-- container (issue #49). Per host and rewritten only on change, like
+-- patch_meta. {} from a collector that declares nothing, which reads as "not
+-- reported" -- never as the host-style default.
+CREATE TABLE IF NOT EXISTS metric_meta (
+    host  TEXT PRIMARY KEY,
+    meta  TEXT NOT NULL
+);
+
 -- A silenced end-of-life warning, one per host. Narrow in the same way and
 -- for the same reason as patch_acks, but the state it pins down is different:
 -- the phase, the release, and the date.
@@ -631,6 +644,62 @@ def patch_meta(conn, host):
     return m if isinstance(m, dict) else {}
 
 
+_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def metric_meta_of(payload):
+    """The metric declarations a payload carries, validated.
+
+    metric_basis maps cpu/mem to a method code, and disk to one code or to
+    {mount: code}; metric_meta holds a few numbers and short strings that go
+    with them. Anything else is dropped: these are claims about what a number
+    means, and a malformed one must not become one.
+    """
+    out = {}
+    b = payload.get("metric_basis")
+    if isinstance(b, dict):
+        basis = {}
+        for k in ("cpu", "mem"):
+            if isinstance(b.get(k), str) and _CODE_RE.match(b[k]):
+                basis[k] = b[k]
+        d = b.get("disk")
+        if isinstance(d, str) and _CODE_RE.match(d):
+            basis["disk"] = d
+        elif isinstance(d, dict):
+            disk = {str(m)[:256]: c for m, c in list(d.items())[:64]
+                    if isinstance(c, str) and _CODE_RE.match(c)}
+            if disk:
+                basis["disk"] = disk
+        if basis:
+            out["basis"] = basis
+    m = payload.get("metric_meta")
+    if isinstance(m, dict):
+        meta = {}
+        for k, v in list(m.items())[:32]:
+            if not isinstance(k, str) or not _CODE_RE.match(k):
+                continue
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)) and v == v and abs(v) < 1e18:
+                meta[k] = v
+            elif isinstance(v, str):
+                meta[k] = v[:128]
+        if meta:
+            out["meta"] = meta
+    return out
+
+
+def metric_meta(conn, host):
+    """The latest sample's metric declarations for this host: {} when none."""
+    with _DB:
+        row = conn.execute("SELECT meta FROM metric_meta WHERE host=?", (host,)).fetchone()
+    try:
+        m = json.loads(row["meta"]) if row else {}
+    except ValueError:
+        m = {}
+    return m if isinstance(m, dict) else {}
+
+
 def patch_pending(conn, host):
     """The security packages this host's latest check named, in report order."""
     with _DB:
@@ -866,6 +935,14 @@ def insert_sample(conn, payload, source="push", peer=None):
             _set_patch_pending(conn, payload["host"], p.get("packages"))
         if p.get("checked_at") is not None:
             _set_patch_meta(conn, payload["host"], meta)
+        # Always the latest sample's word, so a collector downgraded to one
+        # that declares nothing goes back to "not reported".
+        mtext = json.dumps(metric_meta_of(payload), sort_keys=True)
+        mrow = conn.execute("SELECT meta FROM metric_meta WHERE host=?",
+                            (payload["host"],)).fetchone()
+        if not mrow or mrow["meta"] != mtext:
+            conn.execute("INSERT OR REPLACE INTO metric_meta (host, meta) VALUES (?,?)",
+                         (payload["host"], mtext))
         for d in payload.get("disks") or []:
             conn.execute(
                 "INSERT INTO disks (sample_id, mount, used_bytes, total_bytes) VALUES (?,?,?,?)",
@@ -1675,7 +1752,7 @@ def forget_host(conn, host):
                 "DELETE FROM %s WHERE sample_id IN "
                 "(SELECT id FROM samples WHERE host=?)" % t, (host,))
         for t in ("samples", "rollups", "disk_rollups", "patch_acks",
-                  "patch_pending", "patch_meta", "eol_acks", "guests", "storage", "hosts"):
+                  "patch_pending", "patch_meta", "metric_meta", "eol_acks", "guests", "storage", "hosts"):
             conn.execute("DELETE FROM %s WHERE host=?" % t, (host,))
         conn.commit()
     return bool(known)

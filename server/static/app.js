@@ -824,6 +824,35 @@ function telemetryLines(panel, c, metric) {
   }
 }
 
+/* What a reading is a measurement of, when its collector said: a Hubitat's
+   "CPU" is a load average per core, a jail's memory is its processes' RSS
+   against the parent's RAM, a Mac's "/" is a whole APFS container (issues
+   #49, #65, #66). Null when nothing was declared -- an older collector, or a
+   host whose numbers are the kernel's own. */
+function metricBasisText(h, which) {
+  var b = h && h.metric_basis && h.metric_basis[which];
+  if (!b) return null;
+  var meta = (h.metric_basis && h.metric_basis.meta) || {};
+  var t = b.label + (b.measured === false ? ' (not a measured ' + which + ' figure)' : '');
+  if (which === 'cpu' && b.code === 'load5_per_core' && meta.cpu_unclamped_pct > 100) {
+    t += ' · load is ' + meta.cpu_unclamped_pct + '% of capacity, shown as 100';
+  }
+  if (which === 'cpu' && meta.sample_label) t += ' · hub sample ' + meta.sample_label + ' (hub-local time)';
+  return t;
+}
+
+function diskBasisText(h, mount) {
+  var d = h && h.metric_basis && h.metric_basis.disk;
+  var b = d && d[mount];
+  return b ? b.label : null;
+}
+
+function basisTitle(h, which, mount) {
+  var b = h && h.metric_basis &&
+    (which === 'disk' ? (h.metric_basis.disk || {})[mount] : h.metric_basis[which]);
+  return b && b.detail ? b.detail : null;
+}
+
 /* A labelled meter: name on the left, value on the right, bar below. */
 function meter(name, pct, status, subtext) {
   var m = el('div', 'meter');
@@ -1366,10 +1395,16 @@ function renderOverview(data, tab) {
     osEl.title = os + ' · ' + virtLabel(h);
     a.appendChild(osEl);
 
-    a.appendChild(meter('CPU', h.cpu.pct, h.cpu.status, telemetryNote(h, 'cpu')));
-    a.appendChild(meter('Memory', h.mem.pct, h.mem.status,
+    var cpuB = h.metric_basis && h.metric_basis.cpu;
+    var mc = meter(cpuB && cpuB.quantity === 'load' ? 'CPU load' : 'CPU', h.cpu.pct, h.cpu.status,
+                   telemetryNote(h, 'cpu'));
+    if (basisTitle(h, 'cpu')) mc.title = basisTitle(h, 'cpu');
+    a.appendChild(mc);
+    var mm = meter('Memory', h.mem.pct, h.mem.status,
       telemetryNote(h, 'mem') ||
-      (h.mem.total_bytes ? fmtBytes(h.mem.used_bytes) + ' of ' + fmtBytes(h.mem.total_bytes) : '')));
+      (h.mem.total_bytes ? fmtBytes(h.mem.used_bytes) + ' of ' + fmtBytes(h.mem.total_bytes) : ''));
+    if (basisTitle(h, 'mem')) mm.title = basisTitle(h, 'mem');
+    a.appendChild(mm);
 
     var worst = null;
     h.disk.mounts.forEach(function (d) {
@@ -1896,10 +1931,16 @@ function renderDetail(host, data, range) {
 
   /* CPU */
   var p1 = el('div', 'panel');
-  p1.appendChild(el('h2', null, 'CPU utilisation'));
+  var cb = c.metric_basis && c.metric_basis.cpu;
+  p1.appendChild(el('h2', null, cb && cb.quantity === 'load' ? 'CPU load' : 'CPU utilisation'));
   var b1 = el('div', 'big');
   b1.appendChild(document.createTextNode(fmtPct(c.cpu.pct)));
   p1.appendChild(b1);
+  if (metricBasisText(c, 'cpu')) {
+    var cbl = el('div', 'sub', metricBasisText(c, 'cpu'));
+    cbl.title = basisTitle(c, 'cpu') || '';
+    p1.appendChild(cbl);
+  }
   telemetryLines(p1, c, 'cpu');
   var th = c.thresholds || data.thresholds || {};
   p1.appendChild(sparkline(data.history.map(function (h) {
@@ -1917,6 +1958,11 @@ function renderDetail(host, data, range) {
     ? '  ' + fmtBytes(c.mem.used_bytes) + ' / ' + fmtBytes(c.mem.total_bytes) : '');
   b2.appendChild(u2);
   p2.appendChild(b2);
+  if (metricBasisText(c, 'mem')) {
+    var mbl = el('div', 'sub', metricBasisText(c, 'mem'));
+    mbl.title = basisTitle(c, 'mem') || '';
+    p2.appendChild(mbl);
+  }
   telemetryLines(p2, c, 'mem');
   p2.appendChild(sparkline(data.history.map(function (h) {
     return { ts: h.ts, v: h.mem_pct };
