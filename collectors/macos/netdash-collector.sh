@@ -126,11 +126,20 @@ done | awk -F '\t' '
     mp=$1; tot=$2+0; av=$3+0; imp=$4
     # Purgeable space only ever adds to what df counts as free, so a smaller
     # answer is a broken query rather than a fuller disk.
-    if (imp ~ /^[0-9]+$/ && imp+0 > av) av = imp+0
+    basis = "apfs_container_df"
+    if (imp ~ /^[0-9]+$/ && imp+0 > av) { av = imp+0; basis = "apfs_container_important" }
+    else if (imp ~ /^[0-9]+$/) basis = "apfs_container_important"
     if (av > tot) av = tot
     gsub(/\\/,"\\\\",mp); gsub(/"/,"\\\"",mp)
-    printf "%s{\"mount\":\"%s\",\"used_bytes\":%.0f,\"total_bytes\":%.0f}", (n++?",":""), mp, tot-av, tot
+    printf "D%s{\"mount\":\"%s\",\"used_bytes\":%.0f,\"total_bytes\":%.0f}\n", (n?",":""), mp, tot-av, tot
+    printf "B%s\"%s\":\"%s\"\n", (n++?",":""), mp, basis
   }')
+# Each reading is a whole APFS container -- System, Data, VM, Preboot and the
+# rest share it -- not the volume the label names (issue #49). Said per mount,
+# with whether purgeable space was counted free, so "/" at 89% is not read as
+# the System volume's own files.
+DBASIS=$(printf '%s\n' "$DISKS" | sed -n 's/^B//p' | tr -d '\n')
+DISKS=$(printf '%s\n' "$DISKS" | sed -n 's/^D//p' | tr -d '\n')
 
 # kern.boottime reads '{ sec = N, usec = M } ...'. Anchor on the leading brace:
 # a greedy .* before 'sec' happily runs past the 'u' in 'usec' and captures the
@@ -193,6 +202,8 @@ if command -v zpool >/dev/null 2>&1; then
       ;;
   esac
 fi
+
+[ -n "$DBASIS" ] && ZFS_JSON="$ZFS_JSON,\"metric_basis\":{\"disk\":{$DBASIS}}"
 
 JSON=$(printf '{"host":"%s","os":"%s (%s)","cpu_pct":%s,"mem_used_bytes":%s,"mem_total_bytes":%s,"uptime_seconds":%d,"disks":[%s],"patches":%s,"virt":%s,"collector_version":"%s"%s}' \
   "$HOST" "$OS" "$ARCH" "$CPU" "$MEM_USED" "$MEM_TOTAL" "$UPTIME" "$DISKS" "$PATCHES" "$VIRT" "$NETDASH_VERSION" "$ZFS_JSON")

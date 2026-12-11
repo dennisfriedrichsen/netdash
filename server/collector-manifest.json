@@ -3,7 +3,7 @@
     "bsd": "4ce17c2c8480ac2f45a750ccc1600f7cb574577772757e2d993134ca4f5bfad4",
     "illumos": "04515b9b1bba2c22bb25203b558960c3d081380c081e4bc82691f5bbe0ca0ae9",
     "linux": "d2da2c1ff684ecf696ca33d426f27d4df3d7659ba89de4b8157841d68f02a7ad",
-    "macos": "dc48dfc78c0a3fb55cb7b51bb0a6d656b2eeeadc59cef90e0ba7f1fcc1a8373e"
+    "macos": "fed1da5870c4ab04d91aecb27cba9955c737379a92bf0bcd2ee67d61a50ce088"
   },
   "patchcheck": {
     "bsd": "66ce36069e7f629118169f7167a7dca6c7147be9d28d0a9b0c5e6ce272912885",

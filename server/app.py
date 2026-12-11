@@ -922,6 +922,20 @@ METRIC_BASIS = {
         "detail": "the jail root's filesystem or dataset accounting; datasets on "
                   "one pool share its space, so these are not unique physical use "
                   "and do not add up across jails"},
+    # macOS (issue #49)
+    "apfs_container_important": {
+        "quantity": "disk", "measured": True,
+        "label": "whole APFS container, purgeable space counted free",
+        "detail": "the shared APFS container holding System, Data, VM, Preboot and "
+                  "the rest: used = capacity less what macOS reports available for "
+                  "important usage (purgeable space counted free), not the files "
+                  "on the System volume"},
+    "apfs_container_df": {
+        "quantity": "disk", "measured": True,
+        "label": "whole APFS container, df's free space",
+        "detail": "the shared APFS container holding System, Data, VM, Preboot and "
+                  "the rest: used = capacity less df's available, which leaves "
+                  "purgeable space out (the important-usage query failed)"},
 }
 
 
@@ -1363,6 +1377,11 @@ def summarize(sample, now=None):
             "total_bytes": d["total_bytes"],
             "pct": pct,
             "status": _level(pct, th["disk"]),
+            # What the reading counts as free -- on a Mac, purgeable space
+            # included -- so the figure behind the percentage is visible.
+            "free_bytes": (d["total_bytes"] - d["used_bytes"]
+                           if d.get("total_bytes") is not None
+                           and d.get("used_bytes") is not None else None),
         })
 
     cpu_status = _level(sample.get("cpu_pct"), th["cpu"])

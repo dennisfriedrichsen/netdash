@@ -4372,6 +4372,114 @@ fi
 
 
 # --------------------------------------------------------------- TrueNAS ----
+if want metric-basis; then
+  # Issues #49 #65 #66: a reading says what it is a measurement of.
+  echo "metric-basis (a load proxy, a jail's RSS and an APFS container say so)"
+  B=$(mkbin x uname sysctl df zfs zpool hostname ps freebsd-version ifconfig)
+  JJ=$(run_collector "$B" bsd \
+      MOCK_JAILED=1 MOCK_NCPU=4 MOCK_PHYSMEM=68625498112 MOCK_PAGESIZE=4096 \
+      MOCK_FREE=3000000 MOCK_INACT=1500000 MOCK_ARC=8000000000 \
+      MOCK_BOOTTIME="{ sec = 1700000000, usec = 0 }" \
+      MOCK_PS_CPU="50.0 30.0 20.0 0.0" MOCK_PS_RSS="1048576 524288 2048 1024" \
+      MOCK_PS_ETIMES="86400 86390 12 0" MOCK_USERLAND=13.2-RELEASE-p11 \
+      NETDASH_MOCK_OS=FreeBSD NETDASH_MOCK_REL=13.1-RELEASE-p9 NETDASH_MOCK_DF=df-k-root)
+  rm -rf "$B"
+  B=$(mkbin x uname sysctl df mount hostname sw_vers top vm_stat osascript)
+  MJ=$(run_collector "$B" macos \
+      MOCK_MEMSIZE=17179869184 MOCK_BOOTTIME="{ sec = 1788000000, usec = 654321 }" \
+      NETDASH_MOCK_OS=Darwin NETDASH_MOCK_REL=26.6.2 NETDASH_MOCK_ARCH=arm64 \
+      NETDASH_MOCK_FIXDIR=macos NETDASH_MOCK_DF=df-k-l-applesilicon NETDASH_MOCK_MOUNT=mount-applesilicon \
+      MOCK_IMPORTANT_AVAIL=60000000000)
+  MJ2=$(run_collector "$B" macos \
+      MOCK_MEMSIZE=17179869184 MOCK_BOOTTIME="{ sec = 1788000000, usec = 654321 }" \
+      NETDASH_MOCK_OS=Darwin NETDASH_MOCK_REL=26.6.2 NETDASH_MOCK_ARCH=arm64 \
+      NETDASH_MOCK_FIXDIR=macos NETDASH_MOCK_DF=df-k-l-applesilicon NETDASH_MOCK_MOUNT=mount-applesilicon \
+      MOCK_IMPORTANT_AVAIL=)
+  rm -rf "$B"
+  snippet() { python3 - "$@" <<'PY'
+import json,os,sys,tempfile,time,subprocess
+root,fix=sys.argv[1],sys.argv[2]
+jail,mac,mac_df=(json.loads(x) if x else {} for x in sys.argv[3:6])
+sys.path.insert(0,f"{root}/server")
+import hubitat, app, db
+F=os.path.join(fix,"hubitat")
+def serve(over=None):
+    files={"/hub2/hubData":open(f"{F}/hubData.json").read(),
+           "/hub/advanced/freeOSMemory":open(f"{F}/freeOSMemory.txt").read(),
+           "/hub/advanced/freeOSMemoryLast":open(f"{F}/freeOSMemoryLast.txt").read(),
+           "/hub/cpuInfo":open(f"{F}/cpuInfo.txt").read(),
+           "/hub/cloud/checkForUpdate":open(f"{F}/checkForUpdate.json").read()}
+    files.update(over or {})
+    def _get(cfg,path,timeout=10):
+        if files.get(path) is None: raise hubitat.HubitatError("GET %s -> HTTP 404" % path)
+        return files[path]
+    hubitat._CORES["value"]=None; hubitat._PATCH_CACHE.update(ts=0.0,value=None,error=None)
+    hubitat._get=_get
+cfg={"host":"10.0.0.76","display_name":"palladium","mem_total_bytes":2147483648}
+out={"jail":{k:jail.get(k) for k in ("metric_basis","cpu_pct")},
+     "mac":mac.get("metric_basis"),"mac_df":mac_df.get("metric_basis")}
+serve(); hub=hubitat.collect(cfg)
+out["hub"]={k:hub.get(k) for k in ("cpu_pct","metric_basis","metric_meta","mem_used_bytes")}
+serve({"/hub/advanced/freeOSMemoryLast":"Date/time,Free OS,5m CPU avg\n12-11 11:15:00,1300000,6.40\n"})
+sat=hubitat.collect(cfg)
+out["sat"]={"cpu_pct":sat["cpu_pct"],"meta":sat["metric_meta"]}
+serve({"/hub/advanced/freeOSMemory":"nan\n"})
+out["nanfree"]=hubitat.collect(cfg)["mem_used_bytes"]
+app.CFG={"thresholds":{"cpu":{"warn":80,"crit":95},"mem":{"warn":85,"crit":95},"disk":{"warn":85,"crit":95}},
+         "stale_after_seconds":180,"patch_stale_hours":48,"eol":{"enabled":False},"hosts":{}}
+app.CONN=db.connect(os.path.join(tempfile.mkdtemp(),"t.db"))
+now=int(time.time())
+def card(payload, source="push"):
+    payload=dict(payload,ts=now)
+    db.insert_sample(app.CONN,payload,source=source)
+    row=[r for r in db.latest_per_host(app.CONN) if r["host"]==payload["host"]][0]
+    return app.summarize(row, now)
+out["hub_card"]=card(hub,"hubitat")
+out["jail_card"]=card(dict(jail,host="fastfetch"))
+out["mac_card"]=card(dict(mac,host="argon"))
+out["old_card"]=card({"host":"old","cpu_pct":5,"mem_used_bytes":1,"mem_total_bytes":2,
+                      "disks":[{"mount":"/","used_bytes":1,"total_bytes":4}]})
+# Downgraded to a collector that declares nothing: back to not reported.
+out["jail_downgraded"]=card({"host":"fastfetch","cpu_pct":5,"mem_used_bytes":1,"mem_total_bytes":2,"disks":[]})
+out["junk"]=db.metric_meta_of({"metric_basis":{"cpu":"Robert'); DROP","mem":5,"disk":{"/":"ok_code"}},
+                               "metric_meta":{"x":float("inf"),"ok":1.5,"flag":True}})
+js=r"""
+var r=require(process.argv[1]+'/tests/js/render.js'), c=r.ctx, cs=JSON.parse(process.argv[2]), o={};
+for (var k in cs) o[k]={cpu:c.metricBasisText(cs[k],'cpu'), mem:c.metricBasisText(cs[k],'mem'),
+                        disk:c.diskBasisText(cs[k],'/')};
+console.log(JSON.stringify(o));
+"""
+ui=subprocess.run(["node","-e",js,root,json.dumps({k:out[k] for k in ("hub_card","jail_card","mac_card","old_card")})],
+                  capture_output=True,text=True)
+out["ui"]=json.loads(ui.stdout) if ui.stdout else {"err":ui.stderr}
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT" "$FIX" "$JJ" "$MJ" "$MJ2") || J=''
+  check "a jail declares its process-%cpu, RSS-of-parent and dataset methods" \
+        "assert d['jail']['metric_basis']=={'cpu':'process_cpu_decay_per_parent_core','mem':'process_rss_sum_of_parent_ram','disk':'jail_root_dataset'} and d['jail']['cpu_pct']==25.0, d['jail']" "$J"
+  check "a Mac's mount is a whole APFS container, and says whether purgeable counted" \
+        "assert d['mac']['disk']=={'/':'apfs_container_important'} and d['mac_df']['disk']=={'/':'apfs_container_df'}, (d['mac'],d['mac_df'])" "$J"
+  check "Hubitat: the same arithmetic, now declared a load proxy on a configured total" \
+        "h=d['hub']; assert h['metric_basis']=={'cpu':'load5_per_core','mem':'configured_total_minus_free'} and h['metric_meta']['load_5m']==0.37 and h['metric_meta']['sample_label']=='09-03 10:37:48', h" "$J"
+  check "Hubitat: saturation keeps the legacy 100 but carries the unclamped load" \
+        "s=d['sat']; assert s['cpu_pct']==100.0 and s['meta']['cpu_unclamped_pct']>100 and s['meta']['load_5m']==6.4, s" "$J"
+  check "Hubitat: a non-finite free reading paints no percentage" \
+        "assert d['nanfree'] is None, d['nanfree']" "$J"
+  check "the card's metric_basis describes each, by code, through storage" \
+        "b=d['hub_card']['metric_basis']; assert b['cpu']['code']=='load5_per_core' and b['cpu']['measured'] is False and b['meta']['sample_label']=='09-03 10:37:48', b" "$J"
+  check "a jail's disk basis applies to its mounts; a Mac's to the one it names" \
+        "j=d['jail_card']['metric_basis']; m=d['mac_card']['metric_basis']; assert all(v['code']=='jail_root_dataset' for v in j['disk'].values()) and m['disk']['/']['code']=='apfs_container_important' and m['cpu'] is None, (j,m)" "$J"
+  check "free bytes are exposed beside the percentage" \
+        "x=d['mac_card']['disk']['mounts'][0]; assert x['free_bytes']==60000000000, x" "$J"
+  check "a collector that declares nothing is not reported, nor relabelled after a downgrade" \
+        "assert d['old_card']['metric_basis'] is None and d['jail_downgraded']['metric_basis'] is None, d['jail_downgraded']['metric_basis']" "$J"
+  check "malformed declarations are dropped, not stored" \
+        "assert d['junk']=={'basis':{'disk':{'/':'ok_code'}},'meta':{'ok':1.5}}, d['junk']" "$J"
+  check "the UI names a load proxy, a jail's RSS and an APFS container; says nothing for an old host" \
+        "u=d['ui']; assert 'load average' in u['hub_card']['cpu'] and 'RSS' in u['jail_card']['mem'] and 'APFS container' in u['mac_card']['disk'] and u['old_card']=={'cpu':None,'mem':None,'disk':None}, u" "$J"
+fi
+
 if want truenas; then
   echo "truenas (a FreeCORE is polled like CORE, but is not CORE)"
   snippet() { python3 - "$@" <<'PYEOF'
