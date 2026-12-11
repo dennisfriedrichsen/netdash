@@ -879,6 +879,7 @@ def patch_summary(sample, now):
         },
         "inputs": patch_inputs(meta, now),
         "plan": patch_plan(meta, oth),
+        "staged": patch_staged(meta, sec),
     }
 
 
@@ -941,6 +942,36 @@ def patch_plan(meta, oth):
         out["installs"] = meta.get("plan_installs")
         out["removals"] = meta.get("plan_removals")
     return out
+
+
+def patch_staged(meta, sec):
+    """A staged freebsd-update, by what it touches -- not as a package.
+
+    It rides in `security` as one item so the card still asks for attention,
+    but it is not a vulnerable package: fastfetch's stage was 81 paths, every
+    one under /usr/src, and plexserver's 17 was 16 audited packages plus one
+    stage (issue #63). Whether a stage is already applied, stale or a live
+    fix cannot be told from its index alone, so nothing here says so.
+    """
+    st = meta.get("staged_status")
+    if not st:
+        return None
+    paths = {k: meta.get("staged_" + k) for k in ("src", "config", "runtime")}
+    scope = None
+    if st == "ok":
+        nz = [k for k, v in paths.items() if v]
+        scope = nz[0] if len(nz) == 1 else "mixed" if nz else "empty"
+    return {
+        "mechanism": "freebsd-update",
+        "status": st,
+        "paths": meta.get("staged_paths") if st == "ok" else None,
+        "by_component": paths if st == "ok" else None,
+        # src / config / runtime / mixed, or None when the index was unread.
+        "scope": scope,
+        # The stage is one of `security`; the packages are the rest.
+        "vulnerable_packages": (sec - 1) if isinstance(sec, int) and sec >= 1 else None,
+        "reconciled": False,
+    }
 
 
 def eol_for(sample):

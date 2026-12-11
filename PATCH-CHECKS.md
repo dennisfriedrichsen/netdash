@@ -944,6 +944,7 @@ says *not reported* — never *validated*, *current* or *assessed*.
 | `other_basis` | check | what `other` counts: `catalog` (installed older than the repository; installability not assessed) or `solver` (what an upgrade would do) |
 | `solver_status`, `solver_upgrades`, `held_back`, `plan_installs`, `plan_removals`, `refreshes` | FreeBSD, DragonFly | `pkg -o REPO_AUTOUPDATE=false upgrade -n` beside the catalogue count; a failed or unreadable dry run is `failed`, never zero |
 | `refreshes`, `refresh_names`, `upgrade_names`, `plan_installs`, `plan_removals` | NetBSD | `pkgin -n upgrade`'s plan: same-version refreshes beside the upgrades `other` counts |
+| `staged_status`, `staged_paths`, `staged_src`, `staged_config`, `staged_runtime` | FreeBSD, traditional base | what a staged `freebsd-update` touches, from its `INDEX-NEW`; `unreadable` when the stage cannot be found |
 
 **A moved basis invalidates the answer.** The collector re-stats the recorded
 paths every run. When either has moved, the server reports `freshness:
@@ -986,6 +987,15 @@ The server adds:
   libdatachannel back (issue #59): the card reads *24 updates (23
   installable)*. NetBSD's refreshes ride here, never in `security`
   (issue #60).
+- `staged`: a staged `freebsd-update` by component, and
+  `vulnerable_packages` — the security count less the stage. plexserver's
+  *17 security* reads *16 security + base stage* (issue #63). Whether a stage
+  is applied, stale or a live fix is not decided from its index;
+  `reconciled` is always false. Its acknowledgement key now carries the
+  stage's directory hash — `(stage 0a1b2c3d4e5f)` — so an ack made against
+  one stage cannot cover the next; acks made before that suffix existed are
+  asked for once more. A pkgbase host with a leftover `freebsd-update` stage
+  says so in its detail and does not count it.
 
 `status` is derived by the *server*, not the collector, because staleness
 depends on `patch_stale_hours` from the server config — a collector cannot know

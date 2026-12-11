@@ -364,6 +364,37 @@ pkg_solver() {
     EXTRA_JSON="$EXTRA_JSON,\"held_back\":\"$HELD\"" ;;
   esac
 }
+
+# What a staged freebsd-update would change, by part of the system. Its index
+# lists every path the stage replaces, one per line, path first:
+#   /usr/src/sys/kern/kern_exec.c|f|0|0|0644|0|<sha256>|
+# fastfetch's 81 paths were all /usr/src; plexserver's 119 were /usr/src and
+# two sshd_config copies (issue #63). Neither is a vulnerable package, and
+# neither can be called applied or harmless from its index alone -- this says
+# what the stage holds, not whether it matters. "unreadable" when the stage
+# cannot be found or read, and the stage is still counted.
+staged_scan() {
+  STG_ID=""
+  WD=/var/db/freebsd-update
+  n=0; d=""
+  for l in "$WD"/*-install; do
+    [ -L "$l" ] || continue
+    n=$((n + 1)); d=$(readlink "$l" 2>/dev/null || true)
+  done
+  case "$d" in ""|/*) ;; *) d="$WD/$d" ;; esac
+  if [ "$n" -ne 1 ] || [ -z "$d" ] || [ ! -r "$d/INDEX-NEW" ]; then
+    EXTRA_JSON="$EXTRA_JSON,\"staged_status\":\"unreadable\""
+    return 0
+  fi
+  STG_ID=$(basename "$d" | cut -c1-12)
+  EXTRA_JSON="$EXTRA_JSON$(awk -F'|' '
+    NF { n++; p = $1
+         if (p ~ /^\/usr\/src(\/|$)/) s++
+         else if (p ~ /^\/etc(\/|$)/ || p ~ /^\/var\/db\/etcupdate(\/|$)/) c++
+         else r++ }
+    END { printf ",\"staged_status\":\"ok\",\"staged_paths\":%d,\"staged_src\":%d,\"staged_config\":%d,\"staged_runtime\":%d", n, s, c, r }' "$d/INDEX-NEW")"
+}
+
 case "$OSNAME" in
 FreeBSD|DragonFly)
   SRC=pkg-audit
@@ -562,6 +593,16 @@ FreeBSD|DragonFly)
     else
       DET="pkgbase host: base system checked by pending pkg upgrades, not freebsd-update"
     fi
+    # A freebsd-update stage left behind from before pkgbase -- rubidium had
+    # one (issue #63). It is not counted: pkgbase owns this base, and whether
+    # the stage still means anything has to be settled by hand. Said, so it is
+    # not mistaken for something this check looked at and cleared.
+    for l in /var/db/freebsd-update/*-install; do
+      if [ -L "$l" ]; then
+        DET="$DET; a freebsd-update stage is present but not counted (pkgbase manages this base; reconcile it by hand)"
+        break
+      fi
+    done
 
   # Otherwise base is separate. updatesready needs no network and exits 2 when
   # nothing is staged, 0 when fetched updates are ready.
@@ -593,6 +634,7 @@ FreeBSD|DragonFly)
       # so the detail line says where the extra one came from.
       add_sec
       DET="includes 1 staged base system update (freebsd-update)"
+      staged_scan
       # Named in the package list too, not just counted: netdash can
       # acknowledge a pending security state, keyed on the security count and
       # this string together, and "1 security issue" alone cannot tell two
@@ -601,8 +643,13 @@ FreeBSD|DragonFly)
       # that -- it only advances once this staged patch is installed and the
       # host reboots onto it, so an ack against it does not silently cover
       # whatever the next patch turns out to be.
-      SECPKGS=$(printf '%s%sfreebsd-update: staged patch beyond %s' \
-                "$SECPKGS" "${SECPKGS:+, }" "$(freebsd-version)")
+      #
+      # And the stage itself, by its directory's hash: two stages fetched for
+      # the same running version are different content, and an ack made
+      # against one must not cover the next (issue #63). An ack made before
+      # this suffix existed no longer matches, so it is asked for once more.
+      SECPKGS=$(printf '%s%sfreebsd-update: staged patch beyond %s%s' \
+                "$SECPKGS" "${SECPKGS:+, }" "$(freebsd-version)" "${STG_ID:+ (stage $STG_ID)}")
     fi
   fi
   ;;

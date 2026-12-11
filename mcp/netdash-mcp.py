@@ -213,6 +213,7 @@ def patches_brief(p):
                                   "confirmed": iso(v.get("confirmed_at"))})
                    for k, v in (p.get("inputs") or {}).items()} or None,
         "plan": p.get("plan") or None,
+        "staged": p.get("staged") or None,
     })
 
 

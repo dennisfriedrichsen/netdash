@@ -162,6 +162,13 @@ function byName(a, b) {
 function patchText(p) {
   if (!p) return 'not checked';
   var shown = patchShown(p);
+  /* A staged freebsd-update rides in the security count so the card still asks
+     for attention, but it is not a vulnerable package: plexserver's "17
+     security" was 16 packages and one stage (issue #63). */
+  if (shown === 'security' && p.staged) {
+    var vp = p.staged.vulnerable_packages;
+    return vp ? vp + ' security + base stage' : 'base update staged';
+  }
   if (shown === 'security') return p.security + ' security';
   if (shown === 'reboot') return 'reboot required';
   var plan = p.plan || {};
@@ -327,6 +334,17 @@ function patchMoreBits(p) {
       }
       if (plan.installs) out.push('the plan also installs ' + plan.installs + ' new package' + (plan.installs === 1 ? '' : 's'));
       if (plan.removals) out.push('the plan also removes ' + plan.removals);
+    }
+  }
+  var sg = p.staged;
+  if (sg) {
+    if (sg.status === 'ok') {
+      var bc = sg.by_component || {};
+      out.push('staged freebsd-update: ' + sg.paths + ' paths (' + bc.src + ' source, ' +
+               bc.config + ' config, ' + bc.runtime + ' runtime) — not a vulnerable ' +
+               'package; whether it is still needed has not been reconciled');
+    } else {
+      out.push('staged freebsd-update whose index could not be read — reconcile by hand');
     }
   }
   var inp = p.inputs || {};
