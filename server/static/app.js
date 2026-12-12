@@ -205,7 +205,14 @@ function patchText(p) {
   if (r === 'predates_boot') return 'checked before reboot' + last;
   /* Packages or indexes changed after the check: the old answer is history
      until a new one arrives (issues #55, #56). */
-  if (r === 'invalidated') return 'changed since check' + last;
+  if (r === 'invalidated') {
+    /* Whether a new answer is on its way, or why not. */
+    var rs = reassessState(p);
+    return 'changed since check' +
+      (rs === 'running' ? ' · re-checking'
+       : rs === 'failed' || rs === 'unfinished' || rs === 'launch_failed' ? ' · re-check failed'
+       : '') + last;
+  }
   /* Stale because nothing runs the check is its own, fixable, cause. */
   if (r === 'stale' && p.checker && p.checker.scheduled === false) {
     return 'check not scheduled' + last;
@@ -253,6 +260,8 @@ function patchTitle(p) {
   } else if (p.security !== null && p.security !== undefined) {
     bits.push(p.security + ' security');
   }
+  var rt = p.freshness === 'invalidated' ? reassessText(p) : null;
+  if (rt) bits.push(rt);
   var at = auditText(p);
   if (at) bits.push(at);
   if (p.other !== null && p.other !== undefined && !lk) bits.push(p.other + ' other');
@@ -291,6 +300,28 @@ function patchTitle(p) {
     bits.push('this host\'s patch check predates build reporting — re-run install.sh to verify it');
   }
   return bits.join(' · ');
+}
+
+function reassessState(p) {
+  var ra = p.assessment && p.assessment.reassessment;
+  return ra ? ra.state : null;
+}
+
+/* The collector's re-check of an invalidated answer, for the tooltip. */
+function reassessText(p) {
+  var ra = p.assessment && p.assessment.reassessment;
+  if (!ra) return null;
+  var at = ra.started_at ? ' ' + fmtAge(Math.floor(Date.now() / 1000) - ra.started_at) : '';
+  switch (ra.state) {
+    case 'running':       return 're-check started' + at + ', not finished yet';
+    case 'ok':            return 're-check' + at + ' finished, and the packages changed again since';
+    case 'failed':        return 're-check' + at + ' failed (exit ' + ra.exit + ') — run netdash-patchcheck by hand to see why';
+    case 'unfinished':    return 're-check' + at + ' never finished — it was killed or hung; the daily check will still run';
+    case 'launch_failed': return 'the re-check could not be started' + at + ' — the daily check will still run';
+    case 'unavailable':   return 'no patch check found to re-run — the answer waits for the daily check';
+    case 'off':           return 're-checking is off (NETDASH_PATCH_REASSESS=no) — the answer waits for the daily check';
+    default:              return null;
+  }
 }
 
 function invalidatedBy(p) {

@@ -585,6 +585,12 @@ PATCH_META_KEYS = {
     # change since? Set by the collector, which re-reads the fingerprints the
     # check recorded: "" unchanged, else "installed", "index" or both.
     "basis_changed": str,
+    # The collector's re-check after a moved basis: off / unavailable /
+    # launch_failed / running / ok / failed / unfinished, when it started,
+    # and a failed one's exit status.
+    "reassess": str,
+    "reassess_at": int,
+    "reassess_exit": int,
     # Per input: the outcome of this run's refresh (ok / failed / off / none)
     # and the last time a refresh was confirmed to succeed, carried forward
     # while the input is unchanged. A file's mtime is never put here.

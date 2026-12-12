@@ -184,6 +184,7 @@ def _ackable_unreviewed(block):
 def patches_brief(p):
     if not p:
         return None
+    ra = (p.get("assessment") or {}).get("reassessment") or {}
     return _drop_none({
         "status": p.get("status"),
         "security": p.get("security"),
@@ -220,6 +221,13 @@ def patches_brief(p):
             "assessed": iso((p.get("assessment") or {}).get("assessed_at")),
             "validated": (p.get("assessment") or {}).get("validated"),
             "invalidated_by": (p.get("assessment") or {}).get("invalidated_by") or None,
+            # The collector's re-check of an invalidated answer: running, ok,
+            # failed, unfinished, launch_failed, unavailable or off.
+            "reassessment": _drop_none({
+                "state": ra.get("state"),
+                "started": iso(ra.get("started_at")),
+                "exit": ra.get("exit"),
+            }) or None,
         }) or None,
         # When each input was last confirmed current (issue #61), what
         # `other` counts and what a solver would do (#59, #60), a staged base

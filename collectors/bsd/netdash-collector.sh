@@ -413,6 +413,14 @@ esac
 # against the indexes on disk -- at most once in ten minutes, so a long
 # upgrade does not set off one per minute. NETDASH_PATCH_REASSESS=no leaves
 # it to the schedule; the answer still reads invalidated meanwhile.
+#
+# How the re-check ended has to reach the card: a Linux one started with a
+# bare & died with its systemd unit, and the card sat on "changed since check"
+# with nothing to say why. cron's children outlive their job, so here it stays
+# detached. $PSTATE.reassess holds "started how [ended exit]", the wrapper
+# writing the second half; the payload carries it as reassess: off /
+# unavailable / launch_failed / running / ok /
+# failed / unfinished -- the last for one that never recorded an end.
 basis_moved() { # "path=stamp ..." -> succeeds when any path differs now
   for t in $1; do
     [ "$(stat -f '%m.%z' "${t%=*}" 2>/dev/null || echo -)" = "${t##*=}" ] || return 0
@@ -436,13 +444,41 @@ if [ -n "$PATCH_MOVED" ] && [ -n "$PSTATE" ] && [ "$MODE" != --print ] \
     [ -n "$c" ] && [ "$c" != no ] && [ -r "$c" ] && { RECHK=$c; break; }
   done
   [ "${NETDASH_PATCHCHECK:-}" = no ] && RECHK=""
-  RLAST=""; read -r RLAST < "$PSTATE.reassess" 2>/dev/null || true
+  RLAST=""; read -r RLAST _ < "$PSTATE.reassess" 2>/dev/null || true
   case "$RLAST" in ""|*[!0-9]*) RLAST=0 ;; esac
   RNOW=$(date +%s)
-  if [ -n "$RECHK" ] && [ $((RNOW - RLAST)) -ge 600 ] \
-     && printf '%s\n' "$RNOW" > "$PSTATE.reassess" 2>/dev/null; then
-    env NETDASH_PATCH_REFRESH=no NETDASH_JAILS=no NETDASH_PATCH_STATE="$PSTATE" \
-      /bin/sh "$RECHK" </dev/null >/dev/null 2>&1 &
+  # $1 check, $2 record, $3 started, $4 how: the end is the check's own exit.
+  RWRAP='/bin/sh "$1"; rc=$?; printf "%s %s %s %s\n" "$3" "$4" "$(date +%s)" "$rc" > "$2"'
+  if [ -n "$RECHK" ] && [ $((RNOW - RLAST)) -ge 600 ]; then
+    if printf '%s detached\n' "$RNOW" > "$PSTATE.reassess" 2>/dev/null; then
+      env NETDASH_PATCH_REFRESH=no NETDASH_JAILS=no NETDASH_PATCH_STATE="$PSTATE" \
+        /bin/sh -c "$RWRAP" sh "$RECHK" "$PSTATE.reassess" "$RNOW" detached \
+        </dev/null >/dev/null 2>&1 &
+    fi
+  fi
+fi
+# A jail's answer comes from its host's run, and has no record here.
+if [ -n "$PATCH_MOVED" ] && [ -n "$PSTATE" ]; then
+  R_AT=""; R_HOW=""; R_END=""; R_RC=""
+  { read -r R_AT R_HOW R_END R_RC < "$PSTATE.reassess"; } 2>/dev/null || true
+  case "$R_AT" in ""|*[!0-9]*) R_AT="" ;; esac
+  case "$R_RC" in ""|*[!0-9]*) R_RC="" ;; esac
+  R_STATE=""
+  if [ "${NETDASH_PATCH_REASSESS:-yes}" = no ]; then R_STATE=off
+  elif [ "$MODE" != --print ] && [ -z "${RECHK:-}" ]; then R_STATE=unavailable
+  elif [ -z "$R_AT" ]; then :
+  elif [ "$R_HOW" = launch_failed ]; then R_STATE=launch_failed
+  elif [ "$R_RC" = 0 ]; then R_STATE=ok
+  elif [ -n "$R_RC" ]; then R_STATE=failed
+  elif [ $(( $(date +%s) - R_AT )) -lt 600 ]; then R_STATE=running
+  else R_STATE=unfinished
+  fi
+  if [ -n "$R_STATE" ]; then
+    R_JSON=",\"reassess\":\"$R_STATE\""
+    [ -n "$R_AT" ] && [ "$R_STATE" != off ] && [ "$R_STATE" != unavailable ] \
+      && R_JSON="$R_JSON,\"reassess_at\":$R_AT"
+    [ "$R_STATE" = failed ] && R_JSON="$R_JSON,\"reassess_exit\":$R_RC"
+    PATCHES="${PATCHES%\}}$R_JSON}"
   fi
 fi
 

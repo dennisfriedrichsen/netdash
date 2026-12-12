@@ -16,6 +16,7 @@ rm -f /usr/local/bin/netdash-collector /usr/local/bin/netdash-patchcheck
 # The cached patch result is state this host produced, not configuration, so it
 # goes with the scripts that produced it.
 rm -f /var/lib/netdash-collector/patches.json /var/db/netdash-collector/patches.json
+rm -f /var/lib/netdash-collector/patches.json.reassess /var/db/netdash-collector/patches.json.reassess
 rmdir /var/lib/netdash-collector /var/db/netdash-collector 2>/dev/null || true
 # Older layout, when this shared the server's data directory.
 rm -f /var/lib/netdash/patches.json /var/db/netdash/patches.json

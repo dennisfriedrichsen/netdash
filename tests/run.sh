@@ -1906,6 +1906,21 @@ print("%%d.%%d" %% (st.st_mtime, st.st_size))' "$fmt" "$p"
 ''' % sys.executable)
 os.chmod(f"{shim}/stat",0o755)
 env={"PATH":shim+":/usr/bin:/bin:"+os.path.dirname(sys.executable)}
+# systemd-run as far as the collector uses it: log the call, apply --setenv,
+# and run the command to completion (it is --no-block, but the test waits).
+with open(f"{shim}/systemd-run","w") as f:
+    f.write("""#!/bin/sh
+printf '%s\\n' "$*" > "$SDRUN_LOG"
+[ "${SDRUN_RC:-0}" = 0 ] || exit "$SDRUN_RC"
+while [ $# -gt 0 ]; do
+  case "$1" in --setenv=*) export "${1#--setenv=}" ;; --*) ;; *) break ;; esac
+  shift
+done
+"$@"
+""")
+with open(f"{shim}/systemctl","w") as f:
+    f.write('#!/bin/sh\nexit ${SYSTEMCTL_RC:-3}\n')
+os.chmod(f"{shim}/systemd-run",0o755); os.chmod(f"{shim}/systemctl",0o755)
 
 # ---- the check's fingerprint, and the collector reading it back ----
 lsrc=open(f"{root}/collectors/linux/netdash-patchcheck.sh").read()
@@ -1937,6 +1952,36 @@ for fam in ("linux","bsd"):
     res["ran_from_print"]=os.path.exists(f"{tmp}/ran")
     run(); run()   # the second inside ten minutes: not started again
     res["ran"]=open(f"{tmp}/ran").read().splitlines() if os.path.exists(f"{tmp}/ran") else []
+    # How it ended reaches the payload: the wrapper records the check's exit.
+    res["after"]=run("--print")
+    res["record"]=open(state+".reassess").read().split()
+    def rec(line): open(state+".reassess","w").write(line+"\n")
+    rec("%d systemd" % (time.time()-3600)); res["unfinished"]=run("--print")
+    rec("%d detached %d 3" % (time.time()-30, time.time())); res["failed"]=run("--print")
+    rec("%d launch_failed" % time.time()); res["launch_failed"]=run("--print")
+    rec("%d" % time.time()); res["legacy_running"]=run("--print")
+    def run_env(mode, ex):
+        json.dump({"security":2,"other":11,"checked_at":1,"source":"apt",
+                   "basis_installed":bi,"basis_index":bx}, open(state,"w"), separators=(",",":"))
+        r=sh('MODE="$MODE"\n'+blk+'\nwait\nprintf "%s" "$PATCHES"',
+             {"NETDASH_PATCH_STATE":state,"NETDASH_PATCHCHECK":stub,"MODE":mode,**ex})
+        return json.loads(r)
+    res["off"]=run_env("--print",{"NETDASH_PATCH_REASSESS":"no"})
+    os.remove(state+".reassess")
+    res["unavailable"]=run_env("",{"NETDASH_PATCHCHECK":"no"})
+    if fam=="linux":
+        # Under a systemd unit the check is handed to its own transient unit;
+        # a bare & would die with the collector's cgroup.
+        os.remove(f"{tmp}/ran")
+        res["sd"]=run_env("",{"INVOCATION_ID":"x","SDRUN_LOG":f"{tmp}/sdrun"})
+        res["sd_args"]=open(f"{tmp}/sdrun").read().split()
+        res["sd_ran"]=open(f"{tmp}/ran").read().splitlines()
+        res["sd_record"]=open(state+".reassess").read().split()
+        os.remove(state+".reassess")
+        res["sd_fail"]=run_env("",{"INVOCATION_ID":"x","SDRUN_LOG":f"{tmp}/sdrun","SDRUN_RC":"1"})
+        os.remove(state+".reassess")
+        res["sd_busy"]=run_env("",{"INVOCATION_ID":"x","SDRUN_LOG":f"{tmp}/sdrun2","SYSTEMCTL_RC":"0"})
+        res["sd_busy_launched"]=os.path.exists(f"{tmp}/sdrun2")
     os.remove(f"{tmp}/ran") if os.path.exists(f"{tmp}/ran") else None
     os.remove(state+".reassess") if os.path.exists(state+".reassess") else None
     open(os.path.join(tmp,"legacy.json"),"w").write('{"security":0,"other":0,"checked_at":1}\n')
@@ -2007,6 +2052,13 @@ ok=summ("hermes",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_
 ingest("hermes", dict(base, basis_changed="installed", packages="something-else"), now+1)
 inv=summ("hermes",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
 out["server"]={"ok":ok,"inv":inv,"pending_kept":db.patch_pending(app.CONN,"hermes")}
+# ubuntu26dot04server: the re-check was killed with the collector's unit.
+ingest("u26", dict(base, basis_changed="installed", reassess="unfinished", reassess_at=now-3000))
+out["server"]["u26"]=summ("u26",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
+ingest("u26run", dict(base, basis_changed="index", reassess="running", reassess_at=now-20))
+out["server"]["u26run"]=summ("u26run",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
+ingest("u26ok", dict(base, basis_changed="", reassess="unfinished", reassess_at=now-3000))
+out["server"]["u26ok"]=summ("u26ok",patch_security=2,patch_other=11,patch_checked_at=now-600,patch_source="apt",patch_audit="ok")
 # A check older than the basis fields: nothing to compare, so not validated.
 ingest("legacy", {"security":0,"other":3,"checked_at":now-60,"source":"apt","audit":"ok","packages":""})
 out["server"]["legacy"]=summ("legacy",patch_security=0,patch_other=3,patch_checked_at=now-60,patch_source="apt",patch_audit="ok")
@@ -2061,9 +2113,19 @@ PY
           "x=d['$FAM']; assert x['installed']=='installed' and x['both']=='installed,index', x" "$J"
     check "[$FAM] a moved basis starts one no-network recheck, never from --print, not twice in ten minutes" \
           "x=d['$FAM']; assert not x['ran_from_print'] and len(x['ran'])==1 and x['ran'][0].startswith('no no '), x" "$J"
+    check "[$FAM] the re-check records its own end, and the next run reports it" \
+          "x=d['$FAM']; r=x['record']; assert r[1]=='detached' and r[3]=='0' and x['after']['reassess']=='ok' and x['after']['reassess_at']==int(r[0]) and 'reassess_exit' not in x['after'], x" "$J"
+    check "[$FAM] one that never recorded an end is unfinished, an exit is failed, a launch failure says so" \
+          "x=d['$FAM']; assert x['unfinished']['reassess']=='unfinished' and x['failed']['reassess']=='failed' and x['failed']['reassess_exit']==3 and x['launch_failed']['reassess']=='launch_failed' and x['legacy_running']['reassess']=='running', x" "$J"
+    check "[$FAM] reassessment off, or no check to run, is said rather than left blank" \
+          "x=d['$FAM']; assert x['off']['reassess']=='off' and 'reassess_at' not in x['off'] and x['unavailable']['reassess']=='unavailable', x" "$J"
     check "[$FAM] a state file with no basis is passed through untouched" \
           "x=d['$FAM']['legacy']; assert 'basis_changed' not in x and x['other']==0, x" "$J"
   done
+  check "[linux] under a systemd unit the re-check is its own transient unit, with no network" \
+        "x=d['linux']; a=x['sd_args']; assert '--unit=netdash-patch-reassess' in a and '--no-block' in a and '--setenv=NETDASH_PATCH_REFRESH=no' in a and x['sd_ran'][0].startswith('no no ') and x['sd_record'][1]=='systemd' and x['sd_record'][3]=='0' and x['sd']['reassess'] in ('running','ok'), x" "$J"
+  check "[linux] a systemd-run that fails is launch_failed; one still running is not started twice" \
+        "x=d['linux']; assert x['sd_fail']['reassess']=='launch_failed' and not x['sd_busy_launched'], x" "$J"
   check "apt: the solver's 4 -updates upgrades, not the 11 deferred to phasing" \
         "assert d['apt_phased']==['0','4'], d['apt_phased']" "$J"
   check "an invalidated answer is unknown, says what moved, and keeps its findings as history" \
@@ -2076,6 +2138,10 @@ PY
         "x=d['server']['legacy']; assert x['assessment']['validated'] is None and x['freshness']=='current' and x['inputs']=={} and x['plan'] is None, x" "$J"
   check "the card says the answer is outdated, and by what" \
         "x=d['ui']['inv']; assert x['text']=='changed since check · last 2 security' and 'installed packages changed since it ran' in x['title'], x" "$J"
+  check "an invalidated answer carries what became of its re-check; a current one carries none" \
+        "s=d['server']; x=s['u26']['assessment']['reassessment']; assert x['state']=='unfinished' and x['started_at'] and x['exit'] is None and s['inv']['assessment']['reassessment'] is None and s['u26ok']['assessment']['reassessment'] is None, s['u26']" "$J"
+  check "the card says a re-check failed or is under way, and the tooltip why" \
+        "u=d['ui']; assert u['u26']['text']=='changed since check · re-check failed · last 2 security' and 'never finished' in u['u26']['title'] and u['u26run']['text']=='changed since check · re-checking · last 2 security' and 'not finished yet' in u['u26run']['title'], u['u26']" "$J"
   check "pkg's solver: 23 of 24 held back by one, named" \
         "x=d['solver']['held']; assert x['solver_status']=='ok' and x['solver_upgrades']==23 and x['held_back']=='libdatachannel-0.25.0', x" "$J"
   check "and 0 of 1 is a solver zero, sndio held" \

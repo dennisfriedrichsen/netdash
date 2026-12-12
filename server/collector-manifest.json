@@ -1,8 +1,8 @@
 {
   "collector": {
-    "bsd": "e92ec4634e9258a5fd6b52aacd2f0912b2ef719a19350dbbfdb43bed4a0f0e60",
+    "bsd": "2e27eb99bf1330bb34503afd985a31109bd21548bca59615d8e2826d4debcd30",
     "illumos": "f2d11cd154c6856f457b7f473cd3aeff34fbcf138c0ec1235021926eaa285c73",
-    "linux": "0dc01ee5f9ac08288c97e5bf6ab3c2aa6c79deb6d9ff5fb0e55407577d8b998b",
+    "linux": "64d56c6bc162f13cb26af0a9bfe668f7f2345b89a7cfd72bcf33f0a3659646b3",
     "macos": "109f31e402a13fb19ea49da9a5b38b32314e8a37839ebae5f435050de061f200"
   },
   "patchcheck": {

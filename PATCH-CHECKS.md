@@ -971,6 +971,32 @@ invalidated rather than as a current mix of two states. Jails checked from
 their host are invalidated the same way but reassessed only by the host's
 daily run.
 
+The re-check must outlive the collector. Under systemd the collector is a
+oneshot unit, and its exit kills everything left in its cgroup:
+ubuntu26dot04server's re-check, started with a bare `&`, was killed on every
+attempt, and the card sat on *changed since check* with no reason given. When
+`INVOCATION_ID` says it is running under a unit, the collector hands the
+re-check to `systemd-run` as the transient unit `netdash-patch-reassess`
+(capped at an hour, never started twice); from cron it stays a detached child.
+Either way a wrapper records `started how ended exit` in the state file's
+`.reassess` companion, and the payload carries the outcome while the answer
+is invalidated:
+
+| `reassess` | meaning |
+|---|---|
+| `running` | started under ten minutes ago, no end recorded yet |
+| `ok` | finished with exit 0 — the packages changed again after it |
+| `failed` | finished non-zero; `reassess_exit` has the status |
+| `unfinished` | started over ten minutes ago and never recorded an end: killed or hung |
+| `launch_failed` | `systemd-run` refused or is missing |
+| `unavailable` | no patch check found to run |
+| `off` | `NETDASH_PATCH_REASSESS=no` |
+
+`reassess_at` is when it started. The server reports it as
+`assessment.reassessment` (`state`, `started_at`, `exit`), and the card reads
+*changed since check · re-checking* or *· re-check failed*, with the reason in
+the tooltip.
+
 **Paths fingerprinted**: apt `/var/lib/dpkg/status` and `/var/lib/apt/lists`
 plus sources and preferences; dnf the rpm database and its `-wal` (never
 `-shm`, which every query rewrites), and for its indexes a sha256 over each
@@ -990,7 +1016,7 @@ mport's two databases. macOS, illumos and the appliances record none.
 The server adds:
 
 - `assessment`: `assessed_at`, `validated` (true / false / null when nothing
-  was recorded) and `invalidated_by`.
+  was recorded), `invalidated_by`, and `reassessment` while invalidated.
 - `inputs`: per input (`index`, `security_feed`) the refresh result and when
   it was last confirmed current. dragonflybsd6dot4dot0's feed was two hours
   old while its catalogue was 515 (issue #61); one `checked_at` cannot say both.

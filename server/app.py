@@ -881,6 +881,15 @@ def patch_summary(sample, now):
             # check recorded nothing to compare, so nobody can say.
             "validated": (None if "basis_changed" not in meta else not changed),
             "invalidated_by": changed,
+            # What became of the re-check the collector starts on a moved
+            # basis, so "changed since check" can say whether a new answer
+            # is coming. ubuntu26dot04server's was killed with the collector's
+            # unit on every attempt and the card never said so. None when the
+            # answer is not invalidated, or the collector does not report it.
+            "reassessment": ({"state": meta["reassess"],
+                              "started_at": meta.get("reassess_at"),
+                              "exit": meta.get("reassess_exit")}
+                             if changed and meta.get("reassess") else None),
         },
         "inputs": patch_inputs(meta, now),
         "plan": patch_plan(meta, oth),
