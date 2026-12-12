@@ -2383,7 +2383,7 @@ os.path.exists(sp+".reassess") and os.remove(sp+".reassess")
 lg["second"]=collect(t,None,mode="")
 lg["reassessed_again"]=os.path.exists(sp+".reassess")
 out["legacy"]=lg
-fns=[re.search(r"(dnf_index_digest\(\) \{.*?\n\})\n", x, re.S).group(1) for x in (psrc,csrc)]
+fns=[re.search(r"(index_digest\(\) \{.*?\n\})\n", x, re.S).group(1) for x in (psrc,csrc)]
 out["same_digest_fn"]=fns[0]==fns[1]
 print(json.dumps(out))
 PY
@@ -2415,6 +2415,305 @@ PY
         "assert d['same_digest_fn']" "$J"
   check "a cache-directory basis from before is invalidated, reassessed once, and then holds" \
         "x=d['legacy']; import re; assert x['first']=='index' and re.fullmatch(r'dnf4-index=[0-9a-f]{64}', x['rewritten']) and x['second']=='' and not x['reassessed_again'], x" "$J"
+fi
+
+if want zypper-basis; then
+  # opensuse (Tumbleweed) published every answer already invalidated: a plain
+  # `zypper --no-refresh list-updates` moved /var/cache/zypp/raw from
+  # 1797084621.84 to 1797084775.84 -- same size, no file in it changed -- and
+  # that directory's stamp was the index basis.
+  #
+  # SYNTHETIC: the trees are built here in the layouts Tumbleweed and Leap
+  # keep, and the mock zypper's housekeeping is the directory churn captured on
+  # that host (an entry made and removed under raw/), plus solv-cache and
+  # cookie rewrites, which are derived or bookkeeping. No host's files are
+  # replayed; the list-updates and patch-check output is the real capture in
+  # fixtures/linux.
+  echo "zypper-basis (zypper's own housekeeping is not a change to what it assessed)"
+  snippet() { python3 - "$@" <<'PY'
+import json,os,re,shutil,subprocess,sys,tempfile
+root=sys.argv[1]
+tmp=tempfile.mkdtemp()
+OLD=1000000
+shim=os.path.join(tmp,"bin"); os.mkdir(shim)
+def tool(name, body):
+    with open(f"{shim}/{name}","w") as f: f.write(f"#!{sys.executable}\n"+body)
+    os.chmod(f"{shim}/{name}",0o755)
+tool("stat", r'''import os,sys
+fmt,p=sys.argv[2],sys.argv[3]
+try: st=os.stat(p)
+except OSError: sys.exit(1)
+print(fmt.replace("%Y",str(int(st.st_mtime))).replace("%s",str(st.st_size)))
+''')
+if not shutil.which("sha256sum"):
+    tool("sha256sum", r'''import hashlib,sys
+rc=0
+for p in sys.argv[1:]:
+    try: print(hashlib.sha256(open(p,"rb").read()).hexdigest()+"  "+p)
+    except OSError as e: sys.stderr.write(str(e)+"\n"); rc=1
+sys.exit(rc)
+''')
+failbin=os.path.join(tmp,"failbin"); os.mkdir(failbin)
+with open(f"{failbin}/sha256sum","w") as f: f.write("#!/bin/sh\nexit 1\n")
+os.chmod(f"{failbin}/sha256sum",0o755)
+# systemd-run as the collector uses it: apply --setenv, run the command.
+with open(f"{shim}/systemd-run","w") as f:
+    f.write('#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --setenv=*) export "${1#--setenv=}" ;; --*) ;; *) break ;; esac; shift; done\n"$@"\n')
+with open(f"{shim}/systemctl","w") as f: f.write('#!/bin/sh\nexit 3\n')
+os.chmod(f"{shim}/systemd-run",0o755); os.chmod(f"{shim}/systemctl",0o755)
+# zypper and the needs-restarting shim. Every invocation does what the
+# opensuse host's did -- an entry made and removed under raw/, which moves
+# the directory and nothing in it -- and rewrites the solv caches and the
+# raw cookies, both derived from the metadata. MOCK_EFFECT adds one real
+# change, made during the query.
+ZYP=r'''import os,sys,time
+fs=os.environ["MOCK_FS"]; a=sys.argv[1:]; raw=fs+"/var/cache/zypp/raw"; solv=fs+"/var/cache/zypp/solv"
+def w(p,data,mode="w"):
+    os.makedirs(os.path.dirname(p),exist_ok=True); open(p,mode).write(data)
+def housekeeping():
+    t=raw+"/.tmp-%d" % os.getpid(); os.mkdir(t); os.rmdir(t)
+    for d in os.listdir(raw):
+        if os.path.isdir(f"{raw}/{d}"): w(f"{raw}/{d}/cookie","x %d\n" % time.time())
+    for d in os.listdir(solv): w(f"{solv}/{d}/solv",str(time.time())); w(f"{solv}/{d}/cookie",str(time.time()))
+    os.utime(solv,(OLD+7,OLD+7))
+OLD=@OLD@
+eff=os.environ.get("MOCK_EFFECT","")
+repomd=os.environ["MOCK_REPOMD"]
+def bump(): w(repomd,open(repomd).read().replace("rev1","rev2"))
+if os.path.basename(sys.argv[0])=="needs-restarting":
+    housekeeping(); sys.exit(0)
+if "refresh" in a:
+    if eff=="refresh": bump()
+    housekeeping(); sys.exit(0)
+housekeeping()
+if "list-updates" in a or "patch-check" in a:
+    if eff=="metadata": bump()
+    if eff=="repo": w(fs+"/etc/zypp/repos.d/new.repo","[new]\nenabled=1\n")
+    if eff=="locks": w(fs+"/etc/zypp/locks","type: package\nmatch_type: glob\nsolvable_name: kernel*\n\n",mode="a")
+    if eff=="rpm": w(os.environ["MOCK_RPMDB"],"commit",mode="a")
+    fx=os.environ["MOCK_FIX"]+("/zypper-list-updates-tumbleweed.txt" if "list-updates" in a else "/zypper-patch-check-tumbleweed.txt")
+    sys.stdout.write(open(fx).read())
+sys.exit(0)
+'''.replace("@OLD@",str(OLD))
+tool("zypper",ZYP); tool("needs-restarting",ZYP)
+
+REPOMD='<?xml version="1.0"?>\n<repomd><revision>rev1</revision><data type="primary"><checksum type="sha256">%s</checksum></data></repomd>\n'
+def build(flavour):
+    fs=tempfile.mkdtemp(dir=tmp)
+    def w(p,data=""):
+        os.makedirs(os.path.dirname(fs+p),exist_ok=True); open(fs+p,"w").write(data)
+    repos=("repo-oss","repo-non-oss","repo-openh264") if flavour=="tw" else ("repo-oss","repo-update","repo-sle-update")
+    for r in repos:
+        h=(r*8)[:16]
+        w(f"/etc/zypp/repos.d/{r}.repo",f"[{r}]\nenabled=1\nautorefresh=1\n")
+        w(f"/var/cache/zypp/raw/{r}/repodata/repomd.xml",REPOMD % h)
+        w(f"/var/cache/zypp/raw/{r}/repodata/{h}-primary.xml.zst","zst")
+        w(f"/var/cache/zypp/raw/{r}/cookie","%s 1000000\n" % h)
+        w(f"/var/cache/zypp/solv/{r}/solv","solv"); w(f"/var/cache/zypp/solv/{r}/cookie","c")
+    w("/var/cache/zypp/solv/@System/solv","solv"); w("/var/cache/zypp/solv/@System/cookie","c")
+    w("/etc/zypp/locks","")
+    if flavour=="tw":
+        w("/etc/os-release",'NAME="openSUSE Tumbleweed"\nID="opensuse-tumbleweed"\n')
+        w("/usr/etc/zypp/zypp.conf","[main]\n")
+        os.makedirs(fs+"/etc/zypp/vendors.d")
+        # ndb, in the sysimage, with /var/lib/rpm a link to it
+        w("/usr/lib/sysimage/rpm/Packages.db","ndb"+"x"*64); w("/usr/lib/sysimage/rpm/Index.db","idx")
+        os.makedirs(fs+"/var/lib"); os.symlink("../../usr/lib/sysimage/rpm",fs+"/var/lib/rpm")
+        rpmdb=fs+"/usr/lib/sysimage/rpm/Packages.db"
+    else:
+        w("/etc/os-release",'NAME="openSUSE Leap"\nID="opensuse-leap"\n')
+        w("/etc/zypp/zypp.conf","[main]\n")
+        w("/etc/products.d/Leap.prod","<product>Leap</product>\n")
+        os.symlink("Leap.prod",fs+"/etc/products.d/baseproduct")
+        w("/usr/lib/sysimage/rpm/rpmdb.sqlite","SQLite format 3\0"+"x"*64)
+        w("/usr/lib/sysimage/rpm/rpmdb.sqlite-shm","shm"); w("/usr/lib/sysimage/rpm/rpmdb.sqlite-wal")
+        rpmdb=fs+"/usr/lib/sysimage/rpm/rpmdb.sqlite-wal"
+    for d,ds,fsn in os.walk(fs):
+        for n in ds+fsn: os.utime(os.path.join(d,n),(OLD,OLD),follow_symlinks=False)
+    os.utime(fs,(OLD,OLD))
+    return {"fs":fs,"flavour":flavour,"rpmdb":rpmdb,
+            "repomd":fs+f"/var/cache/zypp/raw/{repos[0]}/repodata/repomd.xml"}
+
+PATHS=r"(/var/cache/zypp|/var/lib/rpm|/usr/lib/sysimage/rpm|/etc/zypp|/usr/etc/zypp|/etc/products\.d|/etc/os-release)(?=[/\s\"'=*);]|$)"
+def remap(text, fs):
+    return re.sub(r"(?<=[\s\"'=(|])"+PATHS, lambda m: fs+m.group(1), text)
+psrc=open(f"{root}/collectors/linux/netdash-patchcheck.sh").read()
+csrc=open(f"{root}/collectors/linux/netdash-collector.sh").read()
+cblk=re.search(r"(PATCHES=null\n.*?)\n# ---- ZFS pool health", csrc, re.S).group(1)
+def env(t, extra=None, failhash=False):
+    e={"PATH":(failbin+":" if failhash else "")+shim+":/usr/bin:/bin:/usr/sbin:/sbin:"+os.path.dirname(sys.executable),
+       "MOCK_FS":t["fs"],"MOCK_RPMDB":t["rpmdb"],"MOCK_REPOMD":t["repomd"],
+       "MOCK_FIX":f"{root}/tests/fixtures/linux","NETDASH_CONF":"/dev/null","NETDASH_CHECKER_SHA":"0"}
+    e.update(extra or {}); return e
+def checker(t):
+    p=os.path.join(t["fs"],"pc.sh")
+    if not os.path.exists(p):
+        s=remap(psrc,t["fs"])
+        s=s.replace("if command -v apt-get >/dev/null 2>&1; then","if false; then")
+        s=re.sub(r"elif command -v (dnf5?|pacman) >/dev/null 2>&1", "elif false", s)
+        open(p,"w").write(s)
+    return p
+def check_run(t, effect="", failhash=False, mode="--print"):
+    state=os.path.join(t["fs"],"patches.json")
+    r=subprocess.run(["sh",checker(t),mode],capture_output=True,text=True,
+                     env=env(t,{"MOCK_EFFECT":effect,"NETDASH_PATCH_STATE":state},failhash))
+    try: j=json.loads(r.stdout)
+    except ValueError: j=None
+    return {"rc":r.returncode,"warned":"changed during the check" in r.stderr,"json":j,"stderr":r.stderr[-300:]}
+def collect(t, state, failhash=False, mode="--print", extra=None, full=False):
+    sp=os.path.join(t["fs"],"patches.json")
+    if state is not None: open(sp,"w").write(json.dumps(state,separators=(",",":")))
+    r=subprocess.run(["sh","-c",'MODE="$MODE"\n'+remap(cblk,t["fs"])+'\nwait\nprintf "%s" "$PATCHES"'],
+                     capture_output=True,text=True,
+                     env=env(t,{"NETDASH_PATCH_STATE":sp,"NETDASH_PATCHCHECK":checker(t),"MODE":mode,**(extra or {})},failhash))
+    try:
+        j=json.loads(r.stdout); return j if full else j.get("basis_changed")
+    except ValueError: return "ERR "+r.stderr[-200:]
+def edit(p, old, new):
+    st=os.stat(p); s=open(p).read(); assert len(old)==len(new)
+    open(p,"w").write(s.replace(old,new)); os.utime(p,(st.st_atime,st.st_mtime))
+out={}
+for fl in ("tw","leap"):
+    t=build(fl); o={}; fs=t["fs"]
+    hk=check_run(t)
+    j=hk["json"] or {}
+    o["hk"]={"rc":hk["rc"],"warned":hk["warned"],"detail":j.get("detail"),"index":j.get("basis_index"),
+             "installed":j.get("basis_installed"),"security":j.get("security","absent"),
+             "audit":j.get("audit"),"source":j.get("source"),"other":j.get("other"),"stderr":hk["stderr"]}
+    pub=hk["json"]
+    # after publication: the host's own housekeeping, then real changes, each undone
+    rawdir=fs+"/var/cache/zypp/raw"; before=os.stat(rawdir).st_mtime_ns
+    subprocess.run(["zypper","--non-interactive","--no-refresh","--quiet","list-updates"],env=env(t),capture_output=True)
+    subprocess.run(["needs-restarting","-r"],env=env(t),capture_output=True)
+    o["raw_dir_moved"]=os.stat(rawdir).st_mtime_ns!=before
+    o["after_hk"]=collect(t,pub)
+    edit(t["repomd"],"rev1","rev9"); o["md_inplace"]=collect(t,pub)
+    edit(t["repomd"],"rev9","rev1"); o["md_restored"]=collect(t,pub)
+    rp=fs+"/etc/zypp/repos.d/repo-oss.repo"
+    edit(rp,"enabled=1","enabled=0"); o["repo_inplace"]=collect(t,pub); edit(rp,"enabled=0","enabled=1")
+    o["repo_restored"]=collect(t,pub)
+    open(fs+"/etc/zypp/repos.d/extra.repo","w").write("[extra]\n"); o["repo_added"]=collect(t,pub)
+    os.remove(fs+"/etc/zypp/repos.d/extra.repo"); o["repo_added_undone"]=collect(t,pub)
+    body=open(rp).read(); os.remove(rp); o["repo_removed"]=collect(t,pub); open(rp,"w").write(body)
+    cfgs={}
+    for name,p in (("locks","/etc/zypp/locks"),("vendor","/etc/zypp/vendors.d/opensuse"),
+                   ("zyppconf","/usr/etc/zypp/zypp.conf" if fl=="tw" else "/etc/zypp/zypp.conf"),
+                   ("zyppconf_etc","/etc/zypp/zypp.conf"),
+                   ("service","/etc/zypp/services.d/openSUSE.service"),
+                   ("vars","/etc/zypp/vars.d/releasever"),("multiversion","/etc/zypp/multiversion.d/kernel")):
+        p=fs+p; existed=os.path.exists(p); keep=open(p).read() if existed else None
+        os.makedirs(os.path.dirname(p),exist_ok=True); open(p,"a").write("x\n")
+        cfgs[name]=collect(t,pub)
+        if existed: open(p,"w").write(keep)
+        else: os.remove(p)
+    o["config"]=cfgs; o["config_restored"]=collect(t,pub)
+    if fl=="leap":
+        pp=fs+"/etc/products.d/Leap.prod"; edit(pp,"Leap<","Lea2<"); o["product"]=collect(t,pub); edit(pp,"Lea2<","Leap<")
+    nd=rawdir+"/repo-extra/repodata"; os.makedirs(nd)
+    open(nd+"/repomd.xml","w").write(REPOMD % "e"); o["raw_added"]=collect(t,pub)
+    shutil.rmtree(os.path.dirname(nd)); o["raw_added_undone"]=collect(t,pub)
+    st=rawdir+"/repo-susetags"; os.makedirs(st); open(st+"/content","w").write("META SHA256 x\n"); o["susetags_added"]=collect(t,pub)
+    shutil.rmtree(st)
+    shutil.move(t["repomd"],t["repomd"]+".gone"); o["md_removed"]=collect(t,pub)
+    shutil.move(t["repomd"]+".gone",t["repomd"])
+    open(t["rpmdb"],"a").write("commit"); o["rpm"]=collect(t,pub)
+    o["unreadable_collector"]=collect(t,pub,failhash=True)
+    # during the check: real changes, each in a fresh tree
+    for eff in ("metadata","repo","locks","rpm","refresh"):
+        t2=build(fl); r=check_run(t2,eff)
+        o["during_"+eff]={"warned":r["warned"],"rc":r["rc"],
+                          "collector":collect(t2,r["json"]) if r["json"] else None}
+    t3=build(fl); r=check_run(t3,failhash=True); o["unreadable_check"]={"rc":r["rc"],"json":r["json"]}
+    if os.geteuid()!=0:
+        t4=build(fl); os.chmod(t4["repomd"],0)
+        r=check_run(t4); o["unreadable_file"]={"rc":r["rc"],"json":r["json"]}
+        t5=build(fl); os.chmod(t5["fs"]+"/etc/zypp/repos.d",0)
+        r=check_run(t5); o["unreadable_dir"]={"rc":r["rc"],"json":r["json"]}
+        os.chmod(t5["fs"]+"/etc/zypp/repos.d",0o755)
+    out[fl]=o
+
+# A state written by the checker before this fix: path=mtime.size of the
+# cache and repository directories. Even unmoved it is no basis: invalidated
+# once, reassessed -- detached as from cron, and as its own unit under
+# systemd -- and then holds.
+def stamp(fs,p):
+    try: s=os.stat(fs+p); return "%d.%d" % (s.st_mtime,s.st_size)
+    except OSError: return "-"
+for how,extra in (("cron",{}),("systemd",{"INVOCATION_ID":"x"})):
+    t=build("tw"); fs=t["fs"]
+    legacy={"security":None,"other":23,"checked_at":1,"source":"zypper-rolling","audit":"unsupported","packages":"",
+            "basis_installed":" ".join(f"{fs}{p}={stamp(fs,p)}" for p in ("/var/lib/rpm/rpmdb.sqlite","/usr/lib/sysimage/rpm/rpmdb.sqlite","/var/lib/rpm/Packages.db")),
+            "basis_index":" ".join(f"{fs}{p}={stamp(fs,p)}" for p in ("/var/cache/zypp/raw","/var/cache/zypp/solv","/etc/zypp/repos.d"))}
+    lg={"first":collect(t,legacy,mode="",extra=extra)}
+    sp=os.path.join(fs,"patches.json"); new=json.load(open(sp))
+    lg["rewritten"]=new.get("basis_index",""); lg["security"]=new.get("security","absent")
+    lg["record"]=open(sp+".reassess").read().split() if os.path.exists(sp+".reassess") else []
+    os.path.exists(sp+".reassess") and os.remove(sp+".reassess")
+    subprocess.run(["zypper","--non-interactive","--no-refresh","--quiet","list-updates"],env=env(t),capture_output=True)
+    second=collect(t,None,mode="",extra=extra,full=True)
+    lg["second"]=second.get("basis_changed"); lg["second_reassess"]=second.get("reassess")
+    lg["reassessed_again"]=os.path.exists(sp+".reassess")
+    out["legacy_"+how]=lg
+fns=[re.search(r"(index_digest\(\) \{.*?\n\})\n", x, re.S) for x in (psrc,csrc)]
+out["same_digest_fn"]=bool(fns[0] and fns[1]) and fns[0].group(1)==fns[1].group(1)
+
+# The server: a validated Tumbleweed answer is an update count, not a
+# security all-clear.
+sys.path.insert(0,f"{root}/server")
+import app, db, time
+app.CFG={"patch_stale_hours":48}
+app.CONN=db.connect(os.path.join(tmp,"t.db"))
+now=int(time.time())
+tw=build("tw"); pj=check_run(tw)["json"] or {}
+pj=dict(pj, checked_at=now-60, assessed_at=now-60, basis_changed=collect(tw,pj) or "")
+db.insert_sample(app.CONN,{"host":"opensuse","ts":now,"uptime_seconds":86400,"patches":pj})
+s=app.patch_summary({"host":"opensuse","ts":now,"uptime_seconds":86400,"patch_detail":pj.get("detail"),"patch_reboot":None,
+                     "patch_security":pj.get("security"),"patch_other":pj.get("other"),"patch_checked_at":now-60,
+                     "patch_source":pj.get("source"),"patch_audit":pj.get("audit"),"os":"openSUSE Tumbleweed (x86_64)"},now)
+out["server"]={"status":s["status"],"security":s["security"],"validated":s["assessment"]["validated"],
+               "freshness":s["freshness"],"coverage":s["coverage"]}
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT") || J=''
+  for F in tw leap; do
+    check "[$F] zypper's housekeeping during the check does not invalidate the answer" \
+          "x=d['$F']['hk']; assert x['rc']==0 and not x['warned'] and 'packages changed' not in (x['detail'] or ''), x" "$J"
+    check "[$F] the index basis is the metadata's and configuration's content, not a directory" \
+          "x=d['$F']['hk']; import re; assert re.fullmatch(r'zypp-index=[0-9a-f]{64}', x['index'] or ''), x" "$J"
+    check "[$F] the same housekeeping after publication moves raw/ but does not invalidate" \
+          "x=d['$F']; assert x['raw_dir_moved'] and x['after_hk']=='', (x['raw_dir_moved'],x['after_hk'])" "$J"
+    check "[$F] repomd.xml edited in place, same size and mtime: index moved; put back: not" \
+          "x=d['$F']; assert x['md_inplace']=='index' and x['md_restored']=='', (x['md_inplace'],x['md_restored'])" "$J"
+    check "[$F] a repo file edited, added or removed: index moved; put back: not" \
+          "x=d['$F']; assert (x['repo_inplace'],x['repo_restored'],x['repo_added'],x['repo_added_undone'],x['repo_removed'])==('index','','index','','index'), x" "$J"
+    check "[$F] locks, vendors, zypp.conf, services, vars and multiversion are inputs" \
+          "x=d['$F']; assert all(v=='index' for v in x['config'].values()) and x['config_restored']=='', x['config']" "$J"
+    check "[$F] a repository's metadata appearing (rpm-md or susetags) or vanishing: index moved" \
+          "x=d['$F']; assert (x['raw_added'],x['raw_added_undone'],x['susetags_added'],x['md_removed'])==('index','','index','index'), x" "$J"
+    check "[$F] an rpm commit invalidates as installed" \
+          "x=d['$F']; assert x['rpm']=='installed', x['rpm']" "$J"
+    check "[$F] metadata, a repo file, a lock or an rpm commit changing during the check: published invalidated" \
+          "x=d['$F']; assert all(x['during_'+e]['warned'] for e in ('metadata','repo','locks','rpm')) and [x['during_'+e]['collector'] for e in ('metadata','repo','locks','rpm')]==['index','index','index','installed'], x" "$J"
+    check "[$F] a refresh before the baseline is not a change during the check" \
+          "x=d['$F']['during_refresh']; assert not x['warned'] and x['collector']=='', x" "$J"
+    check "[$F] metadata or config that cannot be read publishes nothing, and the collector calls it moved" \
+          "x=d['$F']; assert x['unreadable_check']['rc']!=0 and x['unreadable_check']['json'] is None and 'index' in x['unreadable_collector'].split(',') and all(k not in x or (x[k]['rc']!=0 and x[k]['json'] is None) for k in ('unreadable_file','unreadable_dir')), x" "$J"
+  done
+  check "[tw] ndb's Packages.db is in the installed basis, by its sysimage path" \
+        "x=d['tw']['hk']['installed']; assert '/usr/lib/sysimage/rpm/Packages.db=' in x and 'Packages.db=-' not in x.split('/usr/lib/sysimage/rpm/Packages.db')[1].split(' ')[0], x" "$J"
+  check "[leap] rpm's WAL is in the installed basis, its shm is not; the product is an input" \
+        "x=d['leap']; assert 'rpmdb.sqlite-wal=' in x['hk']['installed'] and '-shm' not in x['hk']['installed'] and x['product']=='index', x" "$J"
+  check "[tw] still no security classification: security null, audit unsupported" \
+        "x=d['tw']['hk']; assert x['security'] is None and x['audit']=='unsupported' and x['source']=='zypper-rolling' and x['other']==23, x" "$J"
+  check "a validated Tumbleweed answer is current, its security unknown, not zero" \
+        "x=d['server']; assert x['validated'] is True and x['freshness']=='current' and x['security'] is None and x['status']=='updates', x" "$J"
+  check "the check and the collector carry the same digest" \
+        "assert d['same_digest_fn']" "$J"
+  for H in cron:detached systemd:systemd; do
+    check "[${H%%:*}] a directory basis from before is invalidated, reassessed once, and then holds" \
+          "x=d['legacy_${H%%:*}']; import re; assert x['first']=='index' and re.fullmatch(r'zypp-index=[0-9a-f]{64}', x['rewritten']) and x['record'][1:2]==['${H#*:}'] and x['record'][3:4]==['0'] and x['second']=='' and x['second_reassess'] is None and not x['reassessed_again'] and x['security'] is None, x" "$J"
+  done
 fi
 
 if want patches-statefile; then

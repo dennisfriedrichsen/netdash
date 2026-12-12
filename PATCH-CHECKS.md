@@ -1005,7 +1005,19 @@ versionlock configuration -- `dnf4-index=` over `/var/cache/dnf`, `dnf5-index=`
 over `/var/cache/libdnf5` -- because every dnf query rewrites
 `expired_repos.json` and so moves the cache directory itself (a basis from an
 older checker naming that directory reads as moved once, and is replaced);
-zypper the rpm database and its caches;
+zypper the rpm database (ndb's `Packages.db`, sqlite and its `-wal`, or
+Berkeley DB's `Packages`, under `/usr/lib/sysimage/rpm` or `/var/lib/rpm`), and
+for its indexes `zypp-index=`, a sha256 over each repository's raw
+`repodata/repomd.xml` (rpm-md) or `content` (susetags) and over the
+repositories, services, `zypp.conf` and `zypper.conf` (in `/etc` or
+`/usr/etc`), locks, vars, vendors, multiversion, systemCheck and installed
+products -- because a plain `zypper --no-refresh list-updates` moves
+`/var/cache/zypp/raw` itself, and opensuse published every answer already
+invalidated. Solv caches and cookies are left out. A basis from an older
+checker naming `raw`, `solv` or `repos.d` reads as moved once, and is
+replaced. Without a refresh the answer is dated by the newest repository
+metadata, not by that directory. A `metadatadir` relocated in `zypp.conf` is
+not followed;
 pacman `/var/lib/pacman/local` (checkupdates syncs a private copy, so no index);
 apk `/lib/apk/db/installed` and its caches; slackpkg `/var/log/packages` and
 its ChangeLog and package list; FreeBSD and DragonFly `local.sqlite`,

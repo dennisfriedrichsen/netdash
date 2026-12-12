@@ -298,11 +298,21 @@ done
 # dnf's indexes are a digest of their content rather than stamps (see the
 # check): every dnf query moves its cache directory. A stamp of that directory
 # recorded by an earlier check was therefore never a basis at all, and reads
-# as moved -- once: the check it starts records the digest instead.
+# as moved -- once: the check it starts records the digest instead. zypper's
+# likewise: its raw/ and solv/ directories, and repos.d, move under its own
+# queries (see the check).
 # netdash-patchcheck.sh carries this function verbatim; change both together.
-dnf_index_digest() { # dnf4|dnf5
+index_digest() { # dnf4|dnf5|zypp
   dg_v=$1
-  if [ "$dg_v" = dnf5 ]; then
+  if [ "$dg_v" = zypp ]; then
+    set -- /var/cache/zypp/raw/*/repodata/repomd.xml /var/cache/zypp/raw/*/content \
+      /etc/zypp/repos.d/*.repo /etc/zypp/services.d/*.service \
+      /etc/zypp/zypp.conf /usr/etc/zypp/zypp.conf /etc/zypp/zypper.conf /usr/etc/zypp/zypper.conf \
+      /etc/zypp/locks /etc/zypp/vars.d/* /usr/etc/zypp/vars.d/* \
+      /etc/zypp/vendors.d/* /usr/etc/zypp/vendors.d/* /etc/zypp/multiversion.d/* \
+      /etc/zypp/systemCheck /etc/zypp/systemCheck.d/* \
+      /etc/products.d/*.prod /etc/products.d/baseproduct
+  elif [ "$dg_v" = dnf5 ]; then
     set -- /var/cache/libdnf5/*/repodata/repomd.xml \
       /etc/dnf/dnf.conf /etc/dnf/libdnf5.conf.d/*.conf /usr/share/dnf5/libdnf.conf.d/*.conf \
       /etc/yum.repos.d/*.repo /etc/distro.repos.d/*.repo /usr/share/dnf5/repos.d/*.repo \
@@ -314,9 +324,17 @@ dnf_index_digest() { # dnf4|dnf5
       /etc/dnf/vars/* /etc/yum/vars/* /etc/dnf/modules.d/*.module /etc/dnf/modules.defaults.d/*.yaml \
       /etc/dnf/plugins/*.conf /etc/dnf/plugins/versionlock.list
   fi
-  # Unmatched globs stay literal and are dropped; so are directories.
+  # Unmatched globs stay literal and are dropped; so are directories. A glob
+  # left unmatched because its directory cannot be listed is no basis: an
+  # unreadable repos.d would otherwise hash as "no repositories".
   dg_n=$#
-  for dg_f do [ -f "$dg_f" ] && set -- "$@" "$dg_f"; done
+  for dg_f do
+    if [ -f "$dg_f" ]; then set -- "$@" "$dg_f"; continue; fi
+    case "$dg_f" in *'*'*)
+      dg_d=${dg_f%%\**}; dg_d=${dg_d%/*}
+      [ ! -d "$dg_d" ] || { [ -r "$dg_d" ] && [ -x "$dg_d" ]; } || return 1 ;;
+    esac
+  done
   shift "$dg_n"
   dg_s=""
   [ "$#" -eq 0 ] || dg_s=$(sha256sum "$@" 2>/dev/null) || return 1
@@ -330,8 +348,9 @@ basis_moved() { # "path=stamp ..." -> succeeds when any path differs now
   for t in $1; do
     case "$t" in
       /var/cache/dnf=*|/var/cache/libdnf5=*) return 0 ;;
-      dnf4-index=*|dnf5-index=*)
-        [ "$(dnf_index_digest "${t%%-*}")" = "$t" ] || return 0 ;;
+      /var/cache/zypp/raw=*|/var/cache/zypp/solv=*|/etc/zypp/repos.d=*) return 0 ;;
+      dnf4-index=*|dnf5-index=*|zypp-index=*)
+        [ "$(index_digest "${t%%-*}")" = "$t" ] || return 0 ;;
       *)
         [ "$(stat -c '%Y.%s' "${t%=*}" 2>/dev/null || echo -)" = "${t##*=}" ] || return 0 ;;
     esac

@@ -116,12 +116,35 @@ fingerprint() {
 # few dozen files on a typical host -- plus one over the sorted result. The
 # collector repeats it every minute, so it is deliberately not recursive.
 #
-# Prints "dnf4-index=<sha256>" (or dnf5-). Fails, printing nothing, when any
-# input cannot be read: an unreadable basis is never a matching one.
+# zypper's the same way, for the same reason: a plain `zypper --no-refresh
+# list-updates` on the opensuse (Tumbleweed) host moved /var/cache/zypp/raw --
+# an entry made and removed in it, the size the same, no file changed -- and
+# every answer was published already invalidated. libzypp reads each
+# repository's raw metadata, which for rpm-md is repodata/repomd.xml naming
+# the rest by checksum and for susetags the content file, and builds the solv
+# cache from it; the answer then depends on the repositories and services
+# configured, zypp.conf (in /usr/etc on Tumbleweed unless /etc overrides it),
+# package locks, vendor equivalence, multiversion, systemCheck and the vars
+# that fill repository URLs, and -- for patches -- the installed products.
+# The solv caches and every cookie are derived or bookkeeping and left out;
+# so are downloaded packages, logs and locks outside the cache. A relocated
+# metadatadir in zypp.conf is not followed: that host's basis is the
+# configuration alone, and still moves when zypp.conf does.
+#
+# Prints "dnf4-index=<sha256>" (or dnf5-, zypp-). Fails, printing nothing,
+# when any input cannot be read: an unreadable basis is never a matching one.
 # netdash-collector.sh carries this function verbatim; change both together.
-dnf_index_digest() { # dnf4|dnf5
+index_digest() { # dnf4|dnf5|zypp
   dg_v=$1
-  if [ "$dg_v" = dnf5 ]; then
+  if [ "$dg_v" = zypp ]; then
+    set -- /var/cache/zypp/raw/*/repodata/repomd.xml /var/cache/zypp/raw/*/content \
+      /etc/zypp/repos.d/*.repo /etc/zypp/services.d/*.service \
+      /etc/zypp/zypp.conf /usr/etc/zypp/zypp.conf /etc/zypp/zypper.conf /usr/etc/zypp/zypper.conf \
+      /etc/zypp/locks /etc/zypp/vars.d/* /usr/etc/zypp/vars.d/* \
+      /etc/zypp/vendors.d/* /usr/etc/zypp/vendors.d/* /etc/zypp/multiversion.d/* \
+      /etc/zypp/systemCheck /etc/zypp/systemCheck.d/* \
+      /etc/products.d/*.prod /etc/products.d/baseproduct
+  elif [ "$dg_v" = dnf5 ]; then
     set -- /var/cache/libdnf5/*/repodata/repomd.xml \
       /etc/dnf/dnf.conf /etc/dnf/libdnf5.conf.d/*.conf /usr/share/dnf5/libdnf.conf.d/*.conf \
       /etc/yum.repos.d/*.repo /etc/distro.repos.d/*.repo /usr/share/dnf5/repos.d/*.repo \
@@ -133,9 +156,17 @@ dnf_index_digest() { # dnf4|dnf5
       /etc/dnf/vars/* /etc/yum/vars/* /etc/dnf/modules.d/*.module /etc/dnf/modules.defaults.d/*.yaml \
       /etc/dnf/plugins/*.conf /etc/dnf/plugins/versionlock.list
   fi
-  # Unmatched globs stay literal and are dropped; so are directories.
+  # Unmatched globs stay literal and are dropped; so are directories. A glob
+  # left unmatched because its directory cannot be listed is no basis: an
+  # unreadable repos.d would otherwise hash as "no repositories".
   dg_n=$#
-  for dg_f do [ -f "$dg_f" ] && set -- "$@" "$dg_f"; done
+  for dg_f do
+    if [ -f "$dg_f" ]; then set -- "$@" "$dg_f"; continue; fi
+    case "$dg_f" in *'*'*)
+      dg_d=${dg_f%%\**}; dg_d=${dg_d%/*}
+      [ ! -d "$dg_d" ] || { [ -r "$dg_d" ] && [ -x "$dg_d" ]; } || return 1 ;;
+    esac
+  done
   shift "$dg_n"
   dg_s=""
   [ "$#" -eq 0 ] || dg_s=$(sha256sum "$@" 2>/dev/null) || return 1
@@ -148,7 +179,7 @@ dnf_index_digest() { # dnf4|dnf5
 INST_PATHS=""; IDX_PATHS=""; IDX_DIGEST=""; B_INST=""; B_IDX=""
 index_basis() {
   ib=$(fingerprint $IDX_PATHS) || return 1
-  [ -z "$IDX_DIGEST" ] || ib="${ib:+$ib }$(dnf_index_digest "$IDX_DIGEST")" || return 1
+  [ -z "$IDX_DIGEST" ] || ib="${ib:+$ib }$(index_digest "$IDX_DIGEST")" || return 1
   printf '%s' "$ib"
 }
 snap_basis() { B_INST=$(fingerprint $INST_PATHS); B_IDX=$(index_basis); }
@@ -350,9 +381,17 @@ elif command -v zypper >/dev/null 2>&1; then
     if zypper --non-interactive --quiet refresh >/dev/null 2>&1
       then REFRESHED=1; else REFRESH_FAILED=1; fi
   fi
-  INST_PATHS="/var/lib/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite /var/lib/rpm/Packages.db"
-  IDX_PATHS="/var/cache/zypp/raw /var/cache/zypp/solv /etc/zypp/repos.d"
-  snap_basis
+  # rpm's database wherever this openSUSE keeps it: ndb's Packages.db
+  # (Tumbleweed and Leap 15.3+), sqlite with its -wal, or Berkeley DB's
+  # Packages (Leap before 15.3), under /usr/lib/sysimage with /var/lib/rpm a
+  # link to it or, on older installs, in /var/lib/rpm itself. ndb's Index.db
+  # and sqlite's -shm are rewritten by readers and left out.
+  INST_PATHS="/usr/lib/sysimage/rpm/Packages.db /usr/lib/sysimage/rpm/rpmdb.sqlite /usr/lib/sysimage/rpm/rpmdb.sqlite-wal /var/lib/rpm/Packages.db /var/lib/rpm/rpmdb.sqlite /var/lib/rpm/rpmdb.sqlite-wal /var/lib/rpm/Packages"
+  IDX_DIGEST=zypp
+  if ! snap_basis; then
+    echo "netdash-patchcheck: cannot read the zypper metadata to fingerprint it; keeping the previous result" >&2
+    exit 1
+  fi
   case "$ID" in
     *tumbleweed*|*slowroll*)
       # Rolling snapshots ship no patch metadata at all -- patches are a
@@ -385,7 +424,14 @@ elif command -v zypper >/dev/null 2>&1; then
       esac
       ;;
   esac
-  META=$(mtime /var/cache/zypp/raw)
+  # Dated by the newest repository metadata, not the raw/ directory, which
+  # zypper's own queries move: a check without a refresh would otherwise date
+  # itself as if the indexes had just been fetched.
+  META=""
+  for f in /var/cache/zypp/raw/*/repodata/repomd.xml /var/cache/zypp/raw/*/content; do
+    m=$(mtime "$f")
+    if [ -n "$m" ] && { [ -z "$META" ] || [ "$m" -gt "$META" ]; }; then META=$m; fi
+  done
 
 # ---------------------------------------------------------------- apk ----
 elif command -v apk >/dev/null 2>&1; then
