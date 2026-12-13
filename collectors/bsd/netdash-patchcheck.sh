@@ -365,16 +365,37 @@ pkg_solver() {
   esac
 }
 
-# What a staged freebsd-update would change, by part of the system. Its index
-# lists every path the stage replaces, one per line, path first:
+# What a staged freebsd-update would change, by part of the system, and which
+# change it is. fetch_create_manifest leaves two indexes in the stage, one line
+# per path, eight fields:
 #   /usr/src/sys/kern/kern_exec.c|f|0|0|0644|0|<sha256>|
+#   path|type|uid|gid|mode|flags|value|hardlink-target
+# Type is f, d, L (value the symlink target) or - (not present). INDEX-NEW is
+# every path as the stage will leave it; INDEX-OLD is the same paths as they
+# were found on this system when it was fetched (it is INDEX-PRESENT, renamed),
+# and install deletes whatever INDEX-OLD lists and INDEX-NEW does not.
 # fastfetch's 81 paths were all /usr/src; plexserver's 119 were /usr/src and
 # two sshd_config copies (issue #63). Neither is a vulnerable package, and
 # neither can be called applied or harmless from its index alone -- this says
-# what the stage holds, not whether it matters. "unreadable" when the stage
-# cannot be found or read, and the stage is still counted.
+# what the stage holds, not whether it matters.
+#
+# STG_ID names the stage by what installing it would do: the first 12 hex of a
+# sha256 over both indexes, each sorted, every field kept -- so content, mode,
+# owner, flags, link targets, additions and removals all move it -- and over
+# install's own progress markers, since a stage with the kernel half done is
+# less work than one without. The directory is NOT the stage's identity: it is
+# `mktemp -d install.XXXXXX`, and every fetch removes the old one and makes
+# another, so a daily check renamed unchanged work every day and an ack never
+# outlived it (fastfetch: install.ItdY acked, then install.2Ov7). The
+# <bdhash>-install link is a hash of the base directory, not of the stage.
+#
+# A stage that cannot be found or read is "unreadable"; one whose indexes are
+# not what freebsd-update writes -- a short or garbled line, an unknown type, a
+# file without a sha256, one path twice, nothing at all -- is "malformed". Both
+# are still counted, and STG_ID is left empty so the stage goes unnamed: a name
+# shared by every stage nobody could read would carry one ack over to others.
 staged_scan() {
-  STG_ID=""
+  STG_ID=""; STG_WHY=""
   WD=/var/db/freebsd-update
   n=0; d=""
   for l in "$WD"/*-install; do
@@ -382,16 +403,59 @@ staged_scan() {
     n=$((n + 1)); d=$(readlink "$l" 2>/dev/null || true)
   done
   case "$d" in ""|/*) ;; *) d="$WD/$d" ;; esac
-  if [ "$n" -ne 1 ] || [ -z "$d" ] || [ ! -r "$d/INDEX-NEW" ]; then
+  if [ "$n" -ne 1 ]; then
+    STG_WHY="$n stages linked"
+  elif [ -z "$d" ] || [ ! -d "$d" ]; then
+    STG_WHY="its directory is missing"
+  else
+    for f in INDEX-OLD INDEX-NEW; do
+      { [ -f "$d/$f" ] && [ -r "$d/$f" ]; } || { STG_WHY="$f cannot be read"; break; }
+    done
+  fi
+  if [ -n "$STG_WHY" ]; then
     EXTRA_JSON="$EXTRA_JSON,\"staged_status\":\"unreadable\""
     return 0
   fi
-  STG_ID=$(basename "$d" | cut -c1-12)
+  STG_WHY=$(awk -F'|' '
+    FNR == 1 { delete seen }
+    { lines++; f = FILENAME; sub(/.*\//, "", f); w = "" }
+    NF != 8 { w = "a line without 8 fields" }
+    !w && $1 !~ /^\// { w = "a relative path" }
+    !w && ($1 in seen) { w = "a path listed twice" }
+    !w && $2 == "-" && $0 != $1 "|-||||||" { w = "a not-present line with metadata" }
+    !w && $2 != "-" && !($2 ~ /^[fdL]$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-7]+$/ && $6 ~ /^[0-9]+$/) {
+      w = "an unknown type or bad metadata" }
+    !w && $2 == "f" && !(length($7) == 64 && $7 ~ /^[0-9a-f]+$/) { w = "a file without a sha256" }
+    !w && $2 == "f" && $8 != "" && $8 !~ /^\// { w = "a relative hard link" }
+    !w && $2 == "L" && $7 == "" { w = "a symlink without a target" }
+    !w && $2 == "d" && ($7 != "" || $8 != "") { w = "a directory with a value" }
+    w { print f " has " w " at line " FNR; exit }
+    { seen[$1] = 1 }
+    END { if (!w && !lines) print "both indexes are empty" }' "$d/INDEX-OLD" "$d/INDEX-NEW" 2>/dev/null) \
+    || STG_WHY="${STG_WHY:-its indexes cannot be read}"
+  if [ -z "$STG_WHY" ]; then
+    sc=$(mktemp "${TMPDIR:-/tmp}/netdash-stage.XXXXXX") || sc=""
+    if [ -n "$sc" ] && (
+         for f in INDEX-OLD INDEX-NEW; do
+           echo "$f"; sort "$d/$f" || exit 1
+         done
+         echo progress
+         for m in kerneldone worlddone; do [ ! -e "$d/$m" ] || echo "$m"; done
+       ) > "$sc"; then
+      STG_ID=$(self_sha256 "$sc" | cut -c1-12)
+    fi
+    [ -z "$sc" ] || rm -f "$sc"
+    [ -n "$STG_ID" ] || STG_WHY="its indexes could not be hashed"
+  fi
+  if [ -z "$STG_ID" ]; then
+    EXTRA_JSON="$EXTRA_JSON,\"staged_status\":\"malformed\""
+    return 0
+  fi
   EXTRA_JSON="$EXTRA_JSON$(awk -F'|' '
-    NF { n++; p = $1
-         if (p ~ /^\/usr\/src(\/|$)/) s++
-         else if (p ~ /^\/etc(\/|$)/ || p ~ /^\/var\/db\/etcupdate(\/|$)/) c++
-         else r++ }
+    { n++; p = $1
+      if (p ~ /^\/usr\/src(\/|$)/) s++
+      else if (p ~ /^\/etc(\/|$)/ || p ~ /^\/var\/db\/etcupdate(\/|$)/) c++
+      else r++ }
     END { printf ",\"staged_status\":\"ok\",\"staged_paths\":%d,\"staged_src\":%d,\"staged_config\":%d,\"staged_runtime\":%d", n, s, c, r }' "$d/INDEX-NEW")"
 }
 
@@ -635,21 +699,27 @@ FreeBSD|DragonFly)
       add_sec
       DET="includes 1 staged base system update (freebsd-update)"
       staged_scan
-      # Named in the package list too, not just counted: netdash can
-      # acknowledge a pending security state, keyed on the security count and
-      # this string together, and "1 security issue" alone cannot tell two
-      # different staged patches apart if pkg audit's own package list is
-      # unchanged (commonly empty) across both. The running version is exactly
-      # that -- it only advances once this staged patch is installed and the
-      # host reboots onto it, so an ack against it does not silently cover
-      # whatever the next patch turns out to be.
+      [ -n "$STG_ID" ] || DET="$DET whose manifest could not be verified ($STG_WHY), so it is counted but not named and cannot be acknowledged"
+      # Named in the package list too, not just counted: netdash
+      # acknowledges a pending security state per entry, by this exact string,
+      # and "1 security issue" alone cannot tell two different staged patches
+      # apart if pkg audit's own package list is unchanged (commonly empty)
+      # across both. The running version is part of it -- it only advances
+      # once this staged patch is installed and the host reboots onto it --
+      # and so is STG_ID, the digest of what the stage would install (see
+      # staged_scan): the same work refetched keeps its name and its ack, and
+      # different work arrives unacknowledged (issue #63).
       #
-      # And the stage itself, by its directory's hash: two stages fetched for
-      # the same running version are different content, and an ack made
-      # against one must not cover the next (issue #63). An ack made before
-      # this suffix existed no longer matches, so it is asked for once more.
-      SECPKGS=$(printf '%s%sfreebsd-update: staged patch beyond %s%s' \
-                "$SECPKGS" "${SECPKGS:+, }" "$(freebsd-version)" "${STG_ID:+ (stage $STG_ID)}")
+      # Names from before the digest carry the stage's directory instead
+      # ("stage install.2Ov7") and match none of these, so each such stage is
+      # acknowledged once more: nothing on the host says what an old directory
+      # held, so there is no evidence the ack was for this content. A stage
+      # without an STG_ID is not named at all; the server reads the count it
+      # still adds as security it cannot name, which no ack silences.
+      if [ -n "$STG_ID" ]; then
+        SECPKGS=$(printf '%s%sfreebsd-update: staged patch beyond %s (stage %s)' \
+                  "$SECPKGS" "${SECPKGS:+, }" "$(freebsd-version)" "$STG_ID")
+      fi
     fi
   fi
   ;;

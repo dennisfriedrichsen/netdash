@@ -375,7 +375,7 @@ function patchMoreBits(p) {
                bc.config + ' config, ' + bc.runtime + ' runtime) — not a vulnerable ' +
                'package; whether it is still needed has not been reconciled');
     } else {
-      out.push('staged freebsd-update whose index could not be read — reconcile by hand');
+      out.push('staged freebsd-update whose index could not be read or verified — reconcile by hand');
     }
   }
   var inp = p.inputs || {};

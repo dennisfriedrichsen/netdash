@@ -794,8 +794,8 @@ probs=subprocess.run(["sed","-n",r"s/^\([0-9][0-9]*\) problem(s).*/\1/p"],
 # and run standalone, same as the sed/grep expressions above, rather than
 # executing the whole script: this path has no pkg/freebsd-update mock to run
 # it end to end, same as the pkgbase path above.
-snippet = re.search(r"SECPKGS=\$\(printf '%s%sfreebsd-update.*?\)\n", src, re.S).group(0)
-def secpkgs(existing, fake_version):
+snippet = re.search(r"if \[ -n \"\$STG_ID\" \]; then\n\s*SECPKGS=\$\(printf '%s%sfreebsd-update.*?\n\s*fi\n", src, re.S).group(0)
+def secpkgs(existing, fake_version, stg="0a1b2c3d4e5f"):
     # A shell function named freebsd-version is a syntax error under dash's
     # strict POSIX parser (hyphens are not valid in a function name there),
     # unlike bash -- so the mock has to be a real PATH executable, same as
@@ -804,7 +804,7 @@ def secpkgs(existing, fake_version):
     with open(f"{d}/freebsd-version", "w") as f:
         f.write(f"#!/bin/sh\necho {shlex.quote(fake_version)}\n")
     os.chmod(f"{d}/freebsd-version", 0o755)
-    script = "SECPKGS=%s\n%s\nprintf '%%s' \"$SECPKGS\"" % (shlex.quote(existing), snippet)
+    script = "SECPKGS=%s\nSTG_ID=%s\n%s\nprintf '%%s' \"$SECPKGS\"" % (shlex.quote(existing), shlex.quote(stg), snippet)
     env = {**os.environ, "PATH": d + ":" + os.environ["PATH"]}
     out = subprocess.run(["sh","-c",script],capture_output=True,text=True,env=env).stdout
     shutil.rmtree(d)
@@ -820,6 +820,8 @@ print(json.dumps({
   "version_only":    secpkgs("", "14.4-RELEASE-p7"),
   "joins_with_pkgs": secpkgs("chromium-1.2.3", "14.4-RELEASE-p7"),
   "version_bump":    secpkgs("", "14.4-RELEASE-p8"),
+  "stage_bump":      secpkgs("", "14.4-RELEASE-p7", "5e6f708192a3"),
+  "unverified":      secpkgs("chromium-1.2.3", "14.4-RELEASE-p7", ""),
   # A real 14.4 host with nothing staged (freebsd-update updatesready exits 2)
   # left SRC at the plain "pkg-audit" default -- identical to freebsd-update
   # never running at all. The source line must be set as soon as the branch
@@ -853,13 +855,17 @@ PY
   check "the vuln.xml fetch is judged by stderr, not by exit status" \
         "assert d['fetch_by_stderr'] and d['no_exit_status_gate'], d" "$J"
   check "a staged base update names the running version, even with no vulnerable packages" \
-        "assert d['version_only']=='freebsd-update: staged patch beyond 14.4-RELEASE-p7', d" "$J"
+        "assert d['version_only']=='freebsd-update: staged patch beyond 14.4-RELEASE-p7 (stage 0a1b2c3d4e5f)', d" "$J"
   check "it joins onto an existing pkg audit list rather than replacing it" \
-        "assert d['joins_with_pkgs']=='chromium-1.2.3, freebsd-update: staged patch beyond 14.4-RELEASE-p7', d" "$J"
+        "assert d['joins_with_pkgs']=='chromium-1.2.3, freebsd-update: staged patch beyond 14.4-RELEASE-p7 (stage 0a1b2c3d4e5f)', d" "$J"
   # The whole point: once the running version moves, a stale ack against the
   # old string stops matching on its own.
   check "a different running version yields a different string" \
         "assert d['version_only'] != d['version_bump'], d" "$J"
+  check "so does a different stage on the same version" \
+        "assert d['version_only'] != d['stage_bump'], d" "$J"
+  check "a stage with no verified identity is not named, and the list is left alone" \
+        "assert d['unverified']=='chromium-1.2.3', d" "$J"
 fi
 
 if want patches-dragonfly; then
@@ -968,6 +974,205 @@ EOF
   check "a failed audit with a base patch pending counts the patch, marked partial" \
         "assert (d['security'],d['audit'])==(1,'partial') and d['detail'].startswith('packages not audited'), d" "$J"
   rm -rf "$B"
+fi
+
+if want freebsd-stage-identity; then
+  echo "freebsd-stage-identity (a staged freebsd-update is named by what it would do, not its directory)"
+  # fastfetch, a 13.5-RELEASE-p14 jail on mercury, staged 81 /usr/src paths.
+  # Every daily `freebsd-update fetch` throws the stage away and rebuilds it
+  # under a fresh `mktemp -d install.XXXXXX`, so naming it by that directory
+  # lost its acknowledgement every day: install.ItdY, acked, then install.2Ov7.
+  # The real checker runs end to end, with only its working directory pointed
+  # at a synthetic one, and its output goes through the server's ingest and
+  # its ack handler.
+  snippet() { python3 - "$@" <<'PY'
+import sys,os,json,re,shutil,stat,subprocess,tempfile,time
+root,fix,shims=sys.argv[1],sys.argv[2],sys.argv[3]
+sys.path.insert(0,f"{root}/server")
+import app, db
+tmp=tempfile.mkdtemp()
+wd=f"{tmp}/fbu"; os.mkdir(wd)
+src=open(f"{root}/collectors/bsd/netdash-patchcheck.sh").read()
+n=src.count("WD=/var/db/freebsd-update\n")
+chk=f"{tmp}/netdash-patchcheck.sh"
+open(chk,"w").write(src.replace("WD=/var/db/freebsd-update\n", f"WD={wd}\n"))
+b=f"{tmp}/bin"; os.mkdir(b)
+for c in ("uname","sysctl","freebsd-version"): os.symlink(f"{shims}/{c}", f"{b}/{c}")
+def mock(name, body):
+    open(f"{b}/{name}","w").write("#!/bin/sh\n"+body); os.chmod(f"{b}/{name}",0o755)
+mock("pkg", 'case "$*" in\n'
+     '  "audit -F -q") exit 0 ;;\n'
+     '  audit) [ -n "$MOCK_VULN" ] && { cat "$NETDASH_FIXTURES/freebsd/pkg-audit.txt"; exit 1; }\n'
+     '         echo "0 problem(s) in 0 installed package(s) found."; exit 0 ;;\n'
+     '  *) exit 1 ;;\nesac\n')
+# updatesready: 0 with a stage linked in, 2 without, as freebsd-update does.
+mock("freebsd-update", 'case "$*" in\n'
+     '  *updatesready) for l in "$MOCK_FBU_WD"/*-install; do [ -L "$l" ] && exit 0; done; exit 2 ;;\n'
+     '  *) exit 0 ;;\nesac\n')
+
+H=lambda c: (c*64)[:64]
+OLD=["/usr/src/sys/kern/kern_exec.c|f|0|0|0644|0|%s|" % H("a"),
+     "/usr/src/sys/kern/kern_fork.c|f|0|0|0644|0|%s|" % H("b"),
+     "/usr/src/lib/libc/gone.c|f|0|0|0644|0|%s|" % H("c"),
+     "/usr/src/sys/sys/param.h|f|0|0|0644|0|%s|" % H("d")]
+NEW=["/usr/src/sys/kern/kern_exec.c|f|0|0|0644|0|%s|" % H("1"),
+     "/usr/src/sys/kern/kern_fork.c|f|0|0|0644|0|%s|" % H("2"),
+     "/usr/src/sys/sys/param.h|f|0|0|0644|0|%s|" % H("4"),
+     "/usr/src/sys/kern/kern_new.c|f|0|0|0644|0|%s|" % H("5"),
+     "/usr/src/sys/kern/exec_link.c|f|0|0|0644|0|%s|/usr/src/sys/kern/kern_exec.c" % H("1"),
+     "/usr/src/sys/kern/sym.c|L|0|0|0755|0|kern_exec.c|",
+     "/usr/src/sys/newdir|d|0|0|0755|0||"]
+def stage(old=OLD, new=NEW, name="install.ItdY5x", markers=(), links=1, mode=None):
+    """What fetch_create_manifest leaves: the previous stage gone, a mktemp
+    directory holding INDEX-OLD and INDEX-NEW, and <bdhash>-install naming it."""
+    for e in os.listdir(wd):
+        p=f"{wd}/{e}"
+        if os.path.islink(p) or os.path.isfile(p): os.unlink(p)
+        else:
+            for f in os.listdir(p): os.chmod(f"{p}/{f}",0o644)
+            shutil.rmtree(p)
+    if name is None: return
+    os.mkdir(f"{wd}/{name}")
+    for f,lines in (("INDEX-OLD",old),("INDEX-NEW",new)):
+        if lines is not None:
+            open(f"{wd}/{name}/{f}","w").write("".join(l+"\n" for l in lines))
+    for m in markers: open(f"{wd}/{name}/{m}","w").close()
+    if mode is not None: os.chmod(f"{wd}/{name}/INDEX-NEW", mode)
+    for i in range(links): os.symlink(name, f"{wd}/{i}e3b0c44298fc1c149afbf4c8996fb92-install")
+def check(vuln=False, jailed=False):
+    env={"PATH":f"{b}:/usr/bin:/bin","NETDASH_CONF":"/dev/null","NETDASH_FIXTURES":fix,
+         "NETDASH_MOCK_OS":"FreeBSD","NETDASH_MOCK_REL":"13.5-RELEASE-p14","MOCK_FBU_WD":wd,
+         "NETDASH_PATCH_STATE":f"{tmp}/patches.json","NETDASH_JAIL_STATE":f"{tmp}/jails"}
+    if vuln: env["MOCK_VULN"]="1"
+    if jailed: env.update(MOCK_JAILED="1", MOCK_USERLAND="13.5-RELEASE-p14")
+    r=subprocess.run(["sh",chk,"--print"],capture_output=True,text=True,env=env)
+    return json.loads(r.stdout)
+def stage_name(j):
+    s=[p for p in j["packages"].split(", ") if p.startswith("freebsd-update:")]
+    return s[0] if s else None
+def ident(**kw):
+    stage(**kw); j=check(); return stage_name(j), j
+
+out={"wd_lines":n}
+base,bj=ident()
+out["base"]=base; out["base_status"]=bj.get("staged_status")
+out["renamed"]=ident(name="install.2Ov70l")[0]
+out["reordered"]=ident(old=OLD[::-1], new=NEW[2:]+NEW[:2], name="install.Qz81aa")[0]
+out["jailed"]=(stage(name="install.J41l3d"), stage_name(check(jailed=True)))[1]
+def swap(lines, i, a, b_): l=list(lines); l[i]=l[i].replace(a,b_); return l
+variants={
+  "content":     dict(new=swap(NEW,0,H("1"),H("9"))),
+  "added":       dict(new=NEW+["/usr/src/sys/kern/kern_more.c|f|0|0|0644|0|%s|" % H("6")]),
+  "removed_new": dict(new=NEW[:3]+NEW[4:]),
+  "removed_old": dict(old=OLD+["/usr/src/lib/libc/also_gone.c|f|0|0|0644|0|%s|" % H("7")]),
+  "present":     dict(old=swap(OLD,1,H("b"),H("8"))),
+  "perm":        dict(new=swap(NEW,1,"|0644|","|0600|")),
+  "owner":       dict(new=swap(NEW,1,"|f|0|0|","|f|0|5|")),
+  "flags":       dict(new=swap(NEW,1,"|0644|0|","|0644|131072|")),
+  "symlink":     dict(new=swap(NEW,5,"|kern_exec.c|","|kern_fork.c|")),
+  "hardlink":    dict(new=swap(NEW,4,"kern/kern_exec.c","kern/kern_fork.c")),
+  "type":        dict(new=swap(NEW,6,"|d|0|0|0755|0||","|L|0|0|0755|0|elsewhere|")),
+  "kerneldone":  dict(markers=("kerneldone",)),
+}
+out["variants"]={k:ident(**v)[0] for k,v in variants.items()}
+bad={
+  "garbage":     dict(new=NEW+["this is not an index line"]),
+  "short":       dict(new=NEW+["/usr/src/x.c|f|0|0|0644|0|%s" % H("e")]),
+  "blank":       dict(new=NEW[:2]+[""]+NEW[2:]),
+  "type":        dict(new=NEW+["/usr/src/x.c|q|0|0|0644|0|%s|" % H("e")]),
+  "hash":        dict(new=NEW+["/usr/src/x.c|f|0|0|0644|0|deadbeef|"]),
+  "relative":    dict(new=NEW+["usr/src/x.c|f|0|0|0644|0|%s|" % H("e")]),
+  "duplicate":   dict(new=NEW+[NEW[0].replace(H("1"),H("e"))]),
+  "no_old":      dict(old=None),
+  "no_new":      dict(new=None),
+  "empty":       dict(old=[], new=[]),
+  "two_stages":  dict(links=2),
+  "unreadable":  dict(mode=0),
+}
+out["bad"]={}
+for k,v in bad.items():
+    if k=="unreadable" and os.geteuid()==0: continue
+    stage(**v); j=check()
+    out["bad"][k]={"name":stage_name(j),"security":j["security"],"status":j.get("staged_status"),"detail":j["detail"]}
+stage(name=None); out["none"]=check()
+
+# ---- through the server: what an acknowledgement matches ----
+app.CONN=db.connect(os.path.join(tmp,"t.db"))
+app.CFG={"thresholds":{"cpu":{"warn":80,"crit":95},"mem":{"warn":85,"crit":95},
+                       "disk":{"warn":85,"crit":95}},
+         "stale_after_seconds":180,"patch_stale_hours":48,"eol":{"enabled":False},"hosts":{}}
+HOST="fastfetch"; t0=int(time.time())
+class Req:
+    def _json(self, code, obj): self.code=code
+    def _fail(self, code, where, e): self.code=code; raise e
+def ack(pkg=None):
+    r=Req(); app.Handler._ack(r, HOST, "patches", True, pkg); return r.code
+seq=[0]
+def publish(**kw):
+    stage(**kw); j=check(vuln=True); seq[0]+=1
+    db.insert_sample(app.CONN,{"host":HOST,"ts":t0+seq[0],"os":"FreeBSD 13.5-RELEASE-p14",
+                               "uptime_seconds":86400,"patches":j})
+    row=[s for s in db.latest_per_host(app.CONN) if s["host"]==HOST][0]
+    p=app.summarize(row, t0+seq[0])["patches"]
+    return {"acked":sorted(i["package"] for i in p["entries"] if i["acknowledged"]),
+            "pending":sorted(i["package"] for i in p["entries"] if not i["acknowledged"]),
+            "host":p["acknowledged"],"unnamed":p["unnamed_count"],"security":p["security"]}
+srv={}
+# Yesterday's acknowledgement, made against the directory name.
+db.ack_patch(app.CONN, HOST, ["freebsd-update: staged patch beyond 13.5-RELEASE-p14 (stage install.ItdY)"], t0)
+first=publish(name="install.ItdY5x")
+srv["migrated"]=first
+pkgs=[p for p in first["pending"] if not p.startswith("freebsd-update:")]
+pkg0=pkgs[0]
+srv["ack_pkg"]=max(ack(p) for p in pkgs)
+srv["pkgs"]=pkgs
+srv["ack_stage"]=ack(base)
+srv["acked"]=publish(name="install.ItdY5x")
+srv["refetched"]=publish(name="install.2Ov70l")
+srv["reordered"]=publish(old=OLD[::-1], new=NEW[::-1], name="install.Rr0000")
+srv["new_work"]=publish(new=swap(NEW,0,H("1"),H("9")), name="install.Ss0000")
+srv["malformed"]=publish(new=NEW+["garbage"], name="install.Tt0000")
+srv["ack_all_malformed"]=ack()
+srv["after_ack_all"]=publish(new=NEW+["garbage"], name="install.Uu0000")
+srv["ack_unnamed_stage"]=ack("freebsd-update: staged patch beyond 13.5-RELEASE-p14")
+srv["back_to_acked"]=publish(name="install.Vv0000")
+srv["pkg0"]=pkg0
+out["srv"]=srv
+shutil.rmtree(tmp, ignore_errors=True)
+print(json.dumps(out))
+PY
+  }
+  J=$(snippet "$ROOT" "$FIX" "$SHIMS") || J=''
+  check "the test points the real checker's one stage directory at its own" \
+        "assert d['wd_lines']==1, d['wd_lines']" "$J"
+  check "a stage is named by a digest of its manifests" \
+        "import re; assert re.fullmatch(r'freebsd-update: staged patch beyond 13\.5-RELEASE-p14 \(stage [0-9a-f]{12}\)', d['base'] or ''), d['base']; assert d['base_status']=='ok'" "$J"
+  check "the same work fetched into another install.XXXXXX keeps its name" \
+        "assert d['renamed']==d['base'], (d['renamed'], d['base'])" "$J"
+  check "the same manifests in another order keep the name" \
+        "assert d['reordered']==d['base'], (d['reordered'], d['base'])" "$J"
+  check "a jail's check names the same stage the same way" \
+        "assert d['jailed']==d['base'], (d['jailed'], d['base'])" "$J"
+  check "changed content, added and removed paths, metadata and progress each change the name" \
+        "v=d['variants']; assert all(x and x!=d['base'] for x in v.values()), v; assert len(set(v.values()))==len(v), v" "$J"
+  check "a manifest that cannot be verified is counted, never named" \
+        "b=d['bad']; assert len(b)>=11, sorted(b); assert all(x['name'] is None and x['security']==1 for x in b.values()), b" "$J"
+  check "and says why, with its own status" \
+        "b=d['bad']; assert all(x['status'] in ('unreadable','malformed') and 'could not be verified' in x['detail'] for x in b.values()), b; assert b['garbage']['status']=='malformed' and b['no_old']['status']=='unreadable', b" "$J"
+  check "nothing staged is still nothing staged" \
+        "n=d['none']; assert n['security']==0 and 'staged_status' not in n and 'freebsd-update' not in n['packages'], n" "$J"
+  check "a directory-name ack is not carried over to the digest name" \
+        "s=d['srv']['migrated']; assert d['base'] in s['pending'] and not s['host'], s" "$J"
+  check "acknowledging the stage and a package silences the host" \
+        "s=d['srv']; assert s['ack_pkg']==200 and s['ack_stage']==200 and s['acked']['host'] and d['base'] in s['acked']['acked'], s['acked']" "$J"
+  check "the same work refetched, or reordered, stays acknowledged" \
+        "s=d['srv']; assert s['refetched']['host'] and s['reordered']['host'], (s['refetched'], s['reordered'])" "$J"
+  check "different staged work arrives unacknowledged, and the package ack stays" \
+        "s=d['srv']['new_work']; assert not s['host'] and set(d['srv']['pkgs'])<=set(s['acked']) and len(s['pending'])==1 and s['pending'][0]!=d['base'] and s['pending'][0].startswith('freebsd-update: '), s" "$J"
+  check "a malformed stage cannot be acknowledged, even by acknowledge-all" \
+        "s=d['srv']; m=s['after_ack_all']; assert s['malformed']['unnamed']==1 and not s['malformed']['host'] and m['unnamed']==1 and not m['host'] and not any(x.startswith('freebsd-update') for x in m['acked']+m['pending']) and s['ack_unnamed_stage']==400, s" "$J"
+  check "the package acks survive it, and the reviewed stage is still reviewed after" \
+        "s=d['srv']; assert set(s['pkgs'])<=set(s['after_ack_all']['acked']) and s['back_to_acked']['host'], s" "$J"
 fi
 
 if want patches-freebsd-pkgversion; then
@@ -2017,14 +2222,16 @@ out["solver"]={
 }
 
 # ---- what a staged freebsd-update touches (issue #63) ----
-scan=re.search(r"(staged_scan\(\) \{.*?\n\})\n", bsrc, re.S).group(1)
+scan=(re.search(r"(self_sha256\(\) \{.*?\n\})\n", bsrc, re.S).group(1)+"\n"+
+      re.search(r"(staged_scan\(\) \{.*?\n\})\n", bsrc, re.S).group(1))
 def staged(paths):
     wd=tempfile.mkdtemp(dir=tmp)
     if paths is not None:
-        os.mkdir(f"{wd}/0a1b2c3d4e5f60718293")
-        open(f"{wd}/0a1b2c3d4e5f60718293/INDEX-NEW","w").write(
-            "".join(p+"|f|0|0|0644|0|deadbeef|\n" for p in paths))
-        os.symlink("0a1b2c3d4e5f60718293", f"{wd}/feedface-install")
+        os.mkdir(f"{wd}/install.Ab12Cd")
+        for f,h in (("INDEX-OLD","a"),("INDEX-NEW","b")):
+            open(f"{wd}/install.Ab12Cd/{f}","w").write(
+                "".join(p+"|f|0|0|0644|0|"+h*64+"|\n" for p in paths))
+        os.symlink("install.Ab12Cd", f"{wd}/feedface-install")
     r=sh(scan.replace("WD=/var/db/freebsd-update", "WD="+wd)+'\nEXTRA_JSON=""\nstaged_scan\nprintf "%s|%s" "$STG_ID" "$EXTRA_JSON"')
     sid,ex=r.split("|",1)
     return {"id":sid, **json.loads("{"+ex.lstrip(",")+"}")}
@@ -2159,7 +2366,7 @@ PY
   check "each input's currency is its own: a failed catalogue beside a fresh feed" \
         "i=d['server']['f14']['inputs']; assert i['index']['refresh']=='failed' and i['index']['age_seconds']>=207*3600 and i['security_feed']['refresh']=='ok', i" "$J"
   check "a source-only stage: 81 paths under /usr/src, identified" \
-        "x=d['staged']['fastfetch']; assert (x['staged_status'],x['staged_paths'],x['staged_src'],x['staged_config'],x['staged_runtime'])==('ok',81,81,0,0) and x['id']=='0a1b2c3d4e5f', x" "$J"
+        "x=d['staged']['fastfetch']; assert (x['staged_status'],x['staged_paths'],x['staged_src'],x['staged_config'],x['staged_runtime'])==('ok',81,81,0,0) and __import__('re').fullmatch('[0-9a-f]{12}',x['id']), x" "$J"
   check "plexserver's: 117 source and the two sshd_config copies as config" \
         "x=d['staged']['plex']; assert (x['staged_paths'],x['staged_src'],x['staged_config'],x['staged_runtime'])==(119,117,2,0), x" "$J"
   check "a stage that cannot be read is unreadable, and still counted" \

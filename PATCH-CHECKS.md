@@ -949,7 +949,7 @@ says *not reported* — never *validated*, *current* or *assessed*.
 | `other_basis` | check | what `other` counts: `catalog` (installed older than the repository; installability not assessed) or `solver` (what an upgrade would do) |
 | `solver_status`, `solver_upgrades`, `held_back`, `plan_installs`, `plan_removals`, `refreshes` | FreeBSD, DragonFly | `pkg -o REPO_AUTOUPDATE=false upgrade -n` beside the catalogue count; a failed or unreadable dry run is `failed`, never zero |
 | `refreshes`, `refresh_names`, `upgrade_names`, `plan_installs`, `plan_removals` | NetBSD | `pkgin -n upgrade`'s plan: same-version refreshes beside the upgrades `other` counts |
-| `staged_status`, `staged_paths`, `staged_src`, `staged_config`, `staged_runtime` | FreeBSD, traditional base | what a staged `freebsd-update` touches, from its `INDEX-NEW`; `unreadable` when the stage cannot be found |
+| `staged_status`, `staged_paths`, `staged_src`, `staged_config`, `staged_runtime` | FreeBSD, traditional base | what a staged `freebsd-update` touches, from its `INDEX-NEW`; `unreadable` when the stage cannot be found or read, `malformed` when its indexes are not freebsd-update's format |
 
 **A moved basis invalidates the answer.** The collector re-stats the recorded
 paths every run. When either has moved, the server reports `freshness:
@@ -1041,11 +1041,22 @@ The server adds:
   `vulnerable_packages` — the security count less the stage. plexserver's
   *17 security* reads *16 security + base stage* (issue #63). Whether a stage
   is applied, stale or a live fix is not decided from its index;
-  `reconciled` is always false. Its acknowledgement key now carries the
-  stage's directory hash — `(stage 0a1b2c3d4e5f)` — so an ack made against
-  one stage cannot cover the next; acks made before that suffix existed are
-  asked for once more. A pkgbase host with a leftover `freebsd-update` stage
-  says so in its detail and does not count it.
+  `reconciled` is always false. Its acknowledgement key carries a digest of
+  what the stage would install — `(stage 0a1b2c3d4e5f)`, the first 12 hex of
+  a sha256 over its sorted `INDEX-OLD` and `INDEX-NEW`, every field, and
+  install's `kerneldone`/`worlddone` markers. The same work refetched keeps
+  its name and its ack; changed content, mode, owner, flags, link targets,
+  added or removed paths are different work and are asked about again. An
+  earlier build named the stage by its directory, which is
+  `mktemp -d install.XXXXXX` and is recreated by every `freebsd-update
+  fetch`, so on fastfetch the daily check dropped the ack each day
+  (`install.ItdY`, then `install.2Ov7`); those acks match nothing now, and
+  each such stage is acknowledged once more, since nothing says what an old
+  directory held. A stage whose indexes cannot be read (`unreadable`) or are
+  not what freebsd-update writes (`malformed`) is counted but not named, so
+  it reads as security the check could not name and no ack silences it. A
+  pkgbase host with a leftover `freebsd-update` stage says so in its detail
+  and does not count it.
 - `coverage`: per domain (`packages`, `base`, `kernel`, `firmware`), the
   source's `capability` (`supported`, `partial`, `availability`,
   `unsupported`, `included`, `unknown`), its `method`, and this reading's
