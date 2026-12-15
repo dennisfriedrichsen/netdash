@@ -2035,7 +2035,9 @@ function renderDetail(host, data, range) {
 
   sorted.forEach(function (d) {
     var pd = el('div', 'panel');
-    pd.appendChild(el('h2', null, 'Disk · ' + d.mount));
+    var diskTitle = el('h2', 'disk-title', 'Disk · ' + d.mount);
+    diskTitle.title = d.mount;
+    pd.appendChild(diskTitle);
 
     var bd = el('div', 'big');
     bd.appendChild(document.createTextNode(fmtPct(d.pct)));

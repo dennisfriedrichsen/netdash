@@ -1551,6 +1551,9 @@ that is actually filling are routinely different, and a single trace would hide
 exactly the case worth catching. A host that reports no filesystem at all still
 gets one panel saying so, rather than the section quietly disappearing.
 
+Disk headings stay on one line to keep charts aligned. Long mount paths end
+with an ellipsis when space runs out. Hover over the heading to see the full path.
+
 The disk chart picks its own resolution from the span, separately from CPU and
 memory. It used to be hourly at every range, so a 1h view crossing 05:00 drew
 two points from sixty readings:
